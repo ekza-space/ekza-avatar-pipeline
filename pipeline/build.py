@@ -215,26 +215,49 @@ class Character:
         transform=self.world_head
         direction=self.head_rotation @ Vector((0,1,0))
         mat=self.paper if self.style["id"] in ("mage","veilstalker") else self.ink_face
-        def surface(x,z):
+        def surface(x,z,offset=.012):
             hit,p,_,_=head.ray_cast(transform((x,-1,z)),direction)
             if not hit:
                 raise RuntimeError(f'Face paint misses head on {self.style["id"]}: {(x,z)}')
-            return p-direction*.012
-        def stamp(name,x,z,rx,rz,mat,angle=0,shape=1):
+            return p-direction*offset
+        def stamp(name,x,z,rx,rz,mat,angle=0,shape=1,*,sample=surface,rings=1):
             outline=[]
             for i in range(20):
                 t=i*2*pi/20
                 a=rx*copysign(abs(cos(t))**shape,cos(t))
                 b=rz*copysign(abs(sin(t))**shape,sin(t))
-                outline.append((x+a*cos(angle)-b*sin(angle),z+a*sin(angle)+b*cos(angle)))
-            pts=[surface(x,z)]+[surface(a,b) for a,b in outline]
-            faces=[(0,i+1,(i+1)%len(outline)+1) for i in range(len(outline))]
+                outline.append((a*cos(angle)-b*sin(angle),a*sin(angle)+b*cos(angle)))
+            sides=len(outline)
+            pts=[sample(x,z)]
+            faces=[(0,i+1,(i+1)%sides+1) for i in range(sides)]
+            for ring in range(1,rings+1):
+                scale=ring/rings
+                pts.extend(sample(x+a*scale,z+b*scale) for a,b in outline)
+                if ring > 1:
+                    outer=1+(ring-1)*sides
+                    inner=outer-sides
+                    for i in range(sides):
+                        next_i=(i+1)%sides
+                        faces.append((inner+i,outer+i,outer+next_i,inner+next_i))
             # Paint plane faces toward the exterior. Back-face culling is allowed.
             if (pts[faces[0][1]]-pts[0]).cross(pts[faces[0][2]]-pts[0]).dot(direction)>0:
                 faces=[tuple(reversed(face)) for face in faces]
             return self.weighted(name,pts,faces,mat,"head")
         z=-h*.10
-        if style=="dash":
+        if style=="hood":
+            profile=HEADS[self.style["head"]]
+
+            def hood_surface(x,z):
+                height=z/h
+                start,end=next((a,b) for a,b in zip(profile,profile[1:]) if a[0]<=height<=b[0])
+                blend=(height-start[0])/(end[0]-start[0])
+                width=(1-blend)*start[1]+blend*end[1]
+                sweep=(1-blend)*start[3]+blend*end[3]
+                return surface(w*sweep+x*width,z,offset=.023)
+
+            stamp("Face · dark hood opening",0,-h*.035,w*.38,h*.35,self.ink_face,
+                  shape=2,sample=hood_surface,rings=6)
+        elif style=="dash":
             stamp("Face · offset short visor",-.05*w,z,.20*w,.053*h,mat,shape=.50)
         elif style=="frame":
             stamp("Face · small window",0,z,.204*w,.13*h,mat,shape=.40)
@@ -324,8 +347,64 @@ class Character:
         for suffix,side in (("L",1),("R",-1)):
             self.limb(suffix,side)
 
+    def cape_panel(self, name, rows, weights):
+        columns = len(rows[0])
+        surface = [point for row in rows for point in row]
+        thickness = .006
+        points = [(x, y + offset, z) for offset in (0, thickness) for x, y, z in surface]
+        row_weights = [weight for weight in weights for _ in range(columns)]
+        faces = []
+        for row in range(len(rows) - 1):
+            for column in range(columns - 1):
+                top = row * columns + column
+                bottom = top + columns
+                faces.extend(((top, bottom, top + 1), (top + 1, bottom, bottom + 1)))
+        count = len(surface)
+        faces += [tuple(index + count for index in reversed(face)) for face in faces]
+        boundary = [
+            *range(columns),
+            *range(2 * columns - 1, count, columns),
+            *range(count - 2, count - columns - 1, -1),
+            *range(count - 2 * columns, 0, -columns),
+        ]
+        for current, following in zip(boundary, boundary[1:] + boundary[:1]):
+            faces.append((current, following, following + count, current + count))
+        self.weighted(name, points, faces, self.accent, row_weights * 2)
+
+    def cape(self, width, depth):
+        # The neckline follows the upper chest. The hem follows the spine and
+        # hips to stay behind the legs without a cloth simulation at runtime.
+        back = (
+            ((-.16,.19,1.433),(-.07,.26,1.456),(.04,.27,1.456),(.15,.22,1.431),(.23,.17,1.402)),
+            ((-.43,.40,1.299),(-.21,.57,1.339),(.02,.59,1.348),(.26,.53,1.330),(.45,.33,1.292)),
+            ((-.51,.63,1.066),(-.25,.73,1.084),(.05,.81,1.101),(.33,.73,1.073),(.57,.62,1.018)),
+            ((-.43,.80,.815),(-.25,.85,.764),(.03,.91,.766),(.39,.83,.714),(.62,.74,.740)),
+            ((-.43,.89,.712),(-.16,.94,.620),(.12,.99,.686),(.37,.92,.556),(.67,.80,.680)),
+        )
+        front = (
+            ((-.18,-.19,1.424),(-.10,-.24,1.439),(-.02,-.27,1.448),(.13,-.24,1.446),(.22,-.20,1.422)),
+            ((-.44,-.40,1.312),(-.29,-.52,1.315),(-.10,-.57,1.330),(.15,-.55,1.350),(.30,-.48,1.371)),
+            ((-.49,-.43,1.210),(-.33,-.55,1.244),(-.13,-.62,1.268),(.14,-.59,1.315),(.33,-.52,1.351)),
+        )
+
+        def scaled(rows):
+            return [[(x * width, y * depth, z) for x, y, z in row] for row in rows]
+
+        self.cape_panel("Cape · faceted back drape", scaled(back), (
+            {"upper_chest": 1},
+            {"upper_chest": .72, "chest": .28},
+            {"chest": .40, "spine": .60},
+            {"spine": .55, "hips": .45},
+            {"spine": .35, "hips": .65},
+        ))
+        self.cape_panel("Cape · cross-body mantle", scaled(front), (
+            {"upper_chest": 1}, {"upper_chest": .70, "chest": .30}, {"chest": .60, "upper_chest": .40},
+        ))
+
     def body_detail(self,w,depth):
         detail=self.style["detail"]
+        if detail == "cape":
+            self.cape(w,depth)
         if detail in {"shoulder","sash","crescent","petal"}:
             sx=-1 if detail in {"sash","petal"} else 1
             points=[(sx*x*w,-depth*(.42+.10*cos(x*3)),z)
@@ -371,10 +450,17 @@ class Character:
              (.413,1.341,thick*.85),(.448,1.341,thick*.80),(.525,1.34,thick*.69),(.609,1.34,thick*.63))],
             self.ink,[weight("upper_arm")]*3+[{key("upper_arm"):.70,key("forearm"):.30},
                 {key("upper_arm"):.20,key("forearm"):.80},weight("forearm"),weight("forearm")],12)
-        cuff=self.style["detail"]=="cuff"
-        if cuff:
+        detail=self.style["detail"]
+        if detail == "plate":
+            self.loft(f'Armor · beveled pauldron {suffix}', [
+                ((side*x,y,z),thick*height,thick*depth) for x,z,height,depth in
+                ((.141,1.370,.59,.68),(.179,1.374,1.31,1.42),(.293,1.367,1.53,1.44),
+                 (.346,1.338,1.06,1.03),(.359,1.331,.72,.72))
+            ], self.accent,key("upper_arm"),8,.58)
+        if detail in {"cuff", "plate"}:
+            scale=1.27 if detail=="plate" else 1
             self.loft(f'Accent · ivory arm plate {suffix}',[
-                ((side*x,y,z),r,r*.94) for x,z,r in
+                ((side*x,y,z),r*scale,r*.94*scale) for x,z,r in
                 ((.464,1.342,thick*.7),(.492,1.342,thick*1.02),(.572,1.342,thick*.97),(.602,1.342,thick*.54))],
                 self.accent,key("forearm"),10,.65)
         big=self.style["detail"]=="mitts"
@@ -391,8 +477,9 @@ class Character:
              (.128,-.009,.49,.072),(.116,.004,.653,.079),(.107,.017,.873,.090),(.104,.021,.965,.083))],
             self.ink,[weight("shin")]*3+[{key("thigh"):.51,key("shin"):.49},
                 weight("thigh"),weight("thigh"),weight("thigh")],12)
+        boot_color=self.accent if detail=="plate" else self.color
         for arch,mat,rows in (("outsole",self.ink,((.010,.105,.151),(.017,.126,.167),(.051,.129,.168),(.064,.106,.156))),
-                              ("upper",self.color,((.052,.118,.161),(.080,.121,.166),(.131,.103,.152),(.185,.081,.101),(.201,.056,.066)))):
+                              ("upper",boot_color,((.052,.118,.161),(.080,.121,.166),(.131,.103,.152),(.185,.081,.101),(.201,.056,.066)))):
             self.loft(f'Boot · {arch} {suffix}',[
                 ((side*(.164+(z-.06)*.018),-.076+(max(z-.10,0)*.69),z),x,y)
                 for z,x,y in rows],mat,key("foot"),14,.77)

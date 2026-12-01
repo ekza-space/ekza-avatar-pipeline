@@ -12,7 +12,7 @@ python3 avatar_harness.py \
   --output runs/red-hood
 ```
 
-A version 1 recipe defines head and body shapes, proportions, colors, and an accent. The builder combines those presets into a stylized character. Custom garment cuts, complex hair, facial expressions, and props require additional templates or editing in Blender. Use a new output directory for each build.
+A version 1 recipe defines head and body shapes, proportions, colors, and a detail preset. The builder combines these into a stylized character. Use the `hood` face for a dark hood opening, the `cape` detail for a skinned cloak and front mantle, or the `plate` detail for pauldrons, forearm plates, and boots in the accent color. Custom garment cuts, complex hair, facial expressions, and props require additional templates or editing in Blender. Use a new output directory for each build.
 
 ## Generate a recipe from a sketch
 
@@ -24,7 +24,7 @@ Choose a model that supports image input and is available in your API account. S
 | `anthropic` | `ANTHROPIC_API_KEY` | Claude Messages |
 | `compatible` | `AVATAR_COMPATIBLE_API_KEY` | Chat Completions with image input. Set `--base-url`, for example `http://127.0.0.1:8000/v1`. |
 
-The compatible provider accepts a loopback endpoint without a key. To use another provider, generate a recipe separately and pass it to `--spec`.
+The compatible provider accepts a loopback endpoint without a key. An existing image-capable Ollama model can use `--provider compatible --base-url http://127.0.0.1:11434/v1 --model <installed-model> --compatible-structured-output`. Use structured output with compatible endpoints that accept the Chat Completions JSON Schema response format. To use another provider, generate a recipe separately and pass it to `--spec`. [Ollama OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility)
 
 ```sh
 python3 avatar_harness.py \

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 from http.client import HTTPException
 from ipaddress import ip_address
 import json
 import os
-from time import monotonic
+import re
+from time import monotonic, time
+from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -16,10 +19,30 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 REQUEST_TIMEOUT = 30
 MAX_RESPONSE_BYTES = 1024 * 1024
 IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
+PROVIDER_RECEIPT = "provider-receipt.json"
+PROVIDER_KEYS = {
+    "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "compatible": "AVATAR_COMPATIBLE_API_KEY",
+}
+RECEIPT_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+TOKEN_FIELDS = (
+    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_write_input_tokens",
+    "cache_write_5m_input_tokens", "cache_write_1h_input_tokens", "reasoning_output_tokens",
+)
 
 
 class ProviderError(RuntimeError):
     """A provider could not produce usable recipe text."""
+
+
+@dataclass
+class _ResponseMetadata:
+    status: int | None = None
+    request_id: str | None = None
+
+    def capture(self, status, headers) -> None:
+        self.status = status
+        if headers:
+            self.request_id = _identifier(headers.get("x-request-id")) or _identifier(headers.get("request-id"))
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -75,8 +98,21 @@ def _compatible_url(base_url: str | None) -> tuple[str, bool]:
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", "")), loopback
 
 
+def provider_configured(provider: str | None, model: str | None, base_url: str | None) -> bool:
+    key = PROVIDER_KEYS.get(provider)
+    if key is None or not model or not model.strip():
+        return False
+    try:
+        loopback = provider == "compatible" and _compatible_url(base_url)[1]
+        _key(key, required=not loopback)
+    except ProviderError:
+        return False
+    return True
+
+
 def _post_json(
-    url: str, headers: dict, payload: dict, name: str, *, loopback: bool = False
+    url: str, headers: dict, payload: dict, name: str, *, loopback: bool = False,
+    metadata: _ResponseMetadata | None = None,
 ) -> dict:
     # A proxy from the environment must not export a request intended for a local model.
     handlers = [_NoRedirect()]
@@ -92,6 +128,8 @@ def _post_json(
         )
         deadline = monotonic() + REQUEST_TIMEOUT
         with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+            if metadata is not None:
+                metadata.capture(response.status, response.headers)
             raw = bytearray()
             while len(raw) <= MAX_RESPONSE_BYTES:
                 if monotonic() >= deadline:
@@ -101,6 +139,8 @@ def _post_json(
                     break
                 raw.extend(chunk)
     except HTTPError as error:
+        if metadata is not None:
+            metadata.capture(error.code, error.headers)
         error.close()
         raise ProviderError(f"{name} returned HTTP {error.code}.") from None
     except (URLError, OSError, ValueError, HTTPException, TypeError):
@@ -114,6 +154,102 @@ def _post_json(
     if not isinstance(body, dict):
         raise ProviderError(f"{name} returned an unexpected response.")
     return body
+
+
+def _object(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _identifier(value) -> str | None:
+    return value if isinstance(value, str) and RECEIPT_IDENTIFIER.fullmatch(value) else None
+
+
+def _tokens(value) -> int | None:
+    return value if type(value) is int and 0 <= value <= 2**31 - 1 else None
+
+
+def _usage(provider: str, body: dict) -> dict | None:
+    usage = _object(body.get("usage"))
+    if provider in ("openai", "anthropic"):
+        input_tokens, output_tokens = (_tokens(usage.get(key)) for key in ("input_tokens", "output_tokens"))
+        output_details = _object(usage.get("output_tokens_details"))
+    else:
+        input_tokens, output_tokens = (_tokens(usage.get(key)) for key in ("prompt_tokens", "completion_tokens"))
+        output_details = _object(usage.get("completion_tokens_details"))
+    if input_tokens is None or output_tokens is None:
+        return None
+
+    write_5m = write_1h = None
+    if provider == "anthropic":
+        cached = _tokens(usage.get("cache_read_input_tokens"))
+        written = _tokens(usage.get("cache_creation_input_tokens"))
+        details = _object(usage.get("cache_creation"))
+        write_5m = _tokens(details.get("ephemeral_5m_input_tokens"))
+        write_1h = _tokens(details.get("ephemeral_1h_input_tokens"))
+        input_tokens += (cached or 0) + (written or 0)
+        if _tokens(input_tokens) is None:
+            return None
+        reasoning = _tokens(output_details.get("thinking_tokens"))
+    else:
+        details_key = "input_tokens_details" if provider == "openai" else "prompt_tokens_details"
+        details = _object(usage.get(details_key))
+        cached = _tokens(details.get("cached_tokens"))
+        written = _tokens(details.get("cache_write_tokens"))
+        reasoning = _tokens(output_details.get("reasoning_tokens"))
+
+    if (cached or 0) + (written or 0) > input_tokens:
+        cached = written = None
+    if written is None or (write_5m or 0) + (write_1h or 0) > written:
+        write_5m = write_1h = None
+    if reasoning is not None and reasoning > output_tokens:
+        reasoning = None
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read_input_tokens": cached,
+        "cache_write_input_tokens": written,
+        "cache_write_5m_input_tokens": write_5m,
+        "cache_write_1h_input_tokens": write_1h,
+        "reasoning_output_tokens": reasoning,
+    }
+
+
+def _receipt(provider: str, body: dict | None, metadata: _ResponseMetadata) -> dict:
+    reply = _object(body)
+    tier = reply.get("service_tier") or _object(reply.get("usage")).get("service_tier")
+    return {
+        "version": 1,
+        "observed_at": int(time()),
+        "http_status": metadata.status,
+        "request_id": metadata.request_id,
+        "response_id": _identifier(reply.get("id")),
+        "response_model": _identifier(reply.get("model")),
+        "service_tier": _identifier(tier),
+        "usage": _usage(provider, reply),
+    }
+
+
+def validate_provider_receipt(receipt: dict) -> dict:
+    identifiers = ("request_id", "response_id", "response_model", "service_tier")
+    if (not isinstance(receipt, dict) or set(receipt) != {"version", "observed_at", "http_status", "usage", *identifiers}
+            or type(receipt["version"]) is not int or receipt["version"] != 1
+            or type(receipt["observed_at"]) is not int or not 0 <= receipt["observed_at"] < 2**63
+            or type(receipt["http_status"]) is not int or not 100 <= receipt["http_status"] <= 599
+            or any(receipt[key] is not None and _identifier(receipt[key]) is None for key in identifiers)):
+        raise ValueError("Invalid provider receipt")
+    usage = receipt["usage"]
+    if usage is not None and (
+        not isinstance(usage, dict) or set(usage) != set(TOKEN_FIELDS)
+        or any(_tokens(usage[key]) is None for key in ("input_tokens", "output_tokens"))
+        or any(value is not None and _tokens(value) is None for value in usage.values())
+    ):
+        raise ValueError("Invalid provider token totals")
+    if usage is not None:
+        cache_read, cache_write, write_5m, write_1h, reasoning = (usage[key] or 0 for key in TOKEN_FIELDS[2:])
+        if (cache_read + cache_write > usage["input_tokens"] or write_5m + write_1h > cache_write
+                or reasoning > usage["output_tokens"]):
+            raise ValueError("Provider token breakdown exceeds its totals")
+    return receipt
 
 
 def _content_text(blocks: object, text_type: str) -> str:
@@ -157,23 +293,42 @@ def propose(
     media_type: str,
     *,
     base_url: str | None = None,
+    compatible_structured_output: bool = False,
+    max_output_tokens: int | None = None,
+    record_receipt: Callable[[dict], None] | None = None,
 ) -> str:
     """Return provider text for a vision request. The caller validates the recipe."""
     if not model.strip():
         raise ProviderError("Select a vision model.")
+    if compatible_structured_output and provider not in ("compatible", "openai-compatible"):
+        raise ProviderError("JSON Schema output can be enabled only for a compatible endpoint.")
     if not image_bytes or media_type not in IMAGE_TYPES:
         raise ProviderError("The provider requires a PNG, JPEG, WebP, or GIF sketch.")
 
     image = base64.b64encode(image_bytes).decode("ascii")
     image_url = f"data:{media_type};base64,{image}"
+
+    def request(url, headers, payload, name, **options):
+        if record_receipt is None:
+            return _post_json(url, headers, payload, name, **options)
+        metadata = _ResponseMetadata()
+        reply = None
+        try:
+            reply = _post_json(url, headers, payload, name, metadata=metadata, **options)
+            return reply
+        finally:
+            if metadata.status is not None:
+                record_receipt(_receipt(provider, reply, metadata))
+
     if provider == "openai":
         name = "OpenAI"
-        body = _post_json(
+        body = request(
             "https://api.openai.com/v1/responses",
             {"Authorization": f"Bearer {_key('OPENAI_API_KEY')}"},
             {
                 "model": model,
                 "store": False,
+                **({"max_output_tokens": max_output_tokens} if max_output_tokens is not None else {}),
                 "input": [
                     {
                         "role": "user",
@@ -203,7 +358,7 @@ def propose(
         )
         if provider == "anthropic":
             name = "Anthropic"
-            body = _post_json(
+            body = request(
                 "https://api.anthropic.com/v1/messages",
                 {
                     "x-api-key": _key("ANTHROPIC_API_KEY"),
@@ -211,7 +366,7 @@ def propose(
                 },
                 {
                     "model": model,
-                    "max_tokens": 4096,
+                    "max_tokens": 4096 if max_output_tokens is None else max_output_tokens,
                     "messages": [
                         {
                             "role": "user",
@@ -237,11 +392,19 @@ def propose(
             url, loopback = _compatible_url(base_url)
             key = _key("AVATAR_COMPATIBLE_API_KEY", required=not loopback)
             headers = {"Authorization": f"Bearer {key}"} if key else {}
-            body = _post_json(
+            response_format = {}
+            if compatible_structured_output:
+                response_format["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "avatar_recipe", "strict": True, "schema": schema},
+                }
+            body = request(
                 url,
                 headers,
                 {
                     "model": model,
+                    **({"max_tokens": max_output_tokens} if max_output_tokens is not None else {}),
+                    **response_format,
                     "messages": [
                         {
                             "role": "user",

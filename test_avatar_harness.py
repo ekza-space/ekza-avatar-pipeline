@@ -27,6 +27,11 @@ class RecipeTests(unittest.TestCase):
     def test_sketch_recipe_is_saved_with_the_caller_id_and_class(self):
         recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         reply = {key: recipe[key] for key in harness.MODEL_FIELDS}
+        width, height, depth = recipe["head_size"]
+        head, torso, accent = recipe["colors"]
+        reply["head_size"] = {"depth": depth, "height": height, "width": width}
+        reply["colors"] = {"accent": accent, "head": head, "torso": torso}
+        reply["intent"] = "  " + ("Preserve the garment silhouette.\n" * 30)
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             sketch = root / "draft.png"
@@ -46,6 +51,32 @@ class RecipeTests(unittest.TestCase):
                 self.assertEqual(api.call_args.args[-2:], (SKETCH, "image/png"))
             written = json.loads((output / "spec.json").read_text(encoding="utf-8"))
             self.assertEqual((written["id"], written["class"]), ("draft-skin", "mage"))
+            self.assertEqual(written["head_size"], recipe["head_size"])
+            self.assertEqual(written["colors"], recipe["colors"])
+            self.assertLessEqual(len(written["intent"]), 360)
+            self.assertNotIn("\n", written["intent"])
+
+    def test_cloak_and_plate_profiles_are_compatible_with_version_one_recipes(self):
+        recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        self.assertEqual(harness.validate_recipe(recipe), recipe)
+        for face, detail in (("hood", "cape"), ("dash", "plate")):
+            candidate = {**recipe, "face": face, "detail": detail}
+            with self.subTest(face=face, detail=detail):
+                self.assertEqual(harness.validate_recipe(candidate), candidate)
+                self.assertIn(face, harness.MODEL_SCHEMA["properties"]["face"]["enum"])
+                self.assertIn(detail, harness.MODEL_SCHEMA["properties"]["detail"]["enum"])
+
+    def test_generated_head_must_include_depth_and_respect_the_builder_limits(self):
+        recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        reply = {key: recipe[key] for key in harness.MODEL_FIELDS}
+        args = harness.arguments(["--sketch", "draft.png", "--provider", "openai", "--model", "fixture",
+                                  "--id", "draft-skin", "--hero-class", "warrior", "--recipe-only", "--output", "/tmp/unused"])
+        for case in ({"width": 0.7, "height": 0.6}, {"width": 0.7, "height": 0.6, "depth": 9}):
+            reply["head_size"] = case
+            with self.subTest(head=case), patch.object(harness, "propose", return_value=json.dumps(reply)) as api:
+                with self.assertRaisesRegex(ValueError, "head_size"):
+                    harness.recipe_from_sketch(args, SKETCH)
+                api.assert_called_once()
 
 
 class ProviderTests(unittest.TestCase):
@@ -79,6 +110,17 @@ class ProviderTests(unittest.TestCase):
                         self.assertEqual(url, base_url + "/chat/completions")
                         self.assertFalse(headers)
                         self.assertEqual(payload["messages"][0]["content"][1]["type"], "image_url")
+
+    def test_compatible_schema_mode_sends_the_schema_when_requested(self):
+        reply = {"choices": [{"message": {"content": "{}"}}]}
+        with patch.dict(os.environ, {}, clear=True), patch.object(providers, "_post_json", return_value=reply) as send:
+            providers.propose("compatible", "vision", "A sketch", harness.MODEL_SCHEMA, SKETCH, "image/png",
+                              base_url="http://127.0.0.1:8012/v1", compatible_structured_output=True)
+        schema = send.call_args.args[2]["response_format"]
+        self.assertEqual(schema, {
+            "type": "json_schema",
+            "json_schema": {"name": "avatar_recipe", "strict": True, "schema": harness.MODEL_SCHEMA},
+        })
 
     def test_compatible_endpoint_rejects_credentials_in_url_and_nonlocal_http(self):
         for url in ("https://user:password@vision.example/v1", "http://vision.example/v1"):
