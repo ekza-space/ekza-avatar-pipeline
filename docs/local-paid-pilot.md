@@ -268,6 +268,38 @@ Studio can show an estimated delivery range for a paid character in the queue wh
 
 Once a job starts, Studio shows the stage reported by the worker. A new sketch can pass through recipe generation, Blender rendering, and validation. A saved recipe begins at rendering. Short stages can complete between polls. After publication the order shows the actual completion time alongside any download deadline.
 
+## Review paid pilot economics
+
+Run the report for an inclusive UTC date range. Use the mainnet environment option only with a mainnet order database.
+
+```sh
+python -m avatar_service --data runs/pilot controls economics \
+  --from 2026-12-01 --through 2026-12-07
+```
+
+The report selects orders by the date the verifier committed settlement. Each group uses one payment network, invoice currency, and currency precision. It shows the original fiat value on the invoice, confirmed refunds at that same value, and open refund allocations. It also shows paid and delivered counts, refund rate, claim-to-ready and paid-to-ready times for measured deliveries, and provider usage and reservations. Delivery and refund status reflect the current snapshot, including events after the cohort period. The payment-review counts use observation dates, so they include short, late, or excess transfers on unpaid invoices.
+
+For contribution and cost per delivered character, add `--costs /path/to/paid-cohort-costs.json`. Enter costs reconciled to the selected cohort in its invoice currency. The example uses synthetic amounts in USD cents.
+
+```json
+[
+  {
+    "network": "ethereum-sepolia",
+    "currency": "USD",
+    "fiat_decimals": 2,
+    "costs_minor": {
+      "inference": 12,
+      "render": 18,
+      "storage_transfer": 15,
+      "support": 25,
+      "treasury_fx": 30
+    }
+  }
+]
+```
+
+Use provider billing for inference, measured host cost and electricity for rendering, and reconciled transfer and conversion costs for treasury. Add explicit zeroes for categories that incurred no cost. Unknown costs may be omitted. Until every category is supplied, cost, contribution, and margin totals remain empty. Reservations are reported independently as budget data. Cost per delivered line divides the supplied cohort cost by the actual delivered count, and contribution subtracts that cost from the invoice value after confirmed refunds. Rates are in basis points. Pilot testnet invoice values are reference data for the price review.
+
 ## Manage download windows
 
 Choose a window that matches the published order terms. The setting applies to new invoices. Studio displays it before checkout and shows the deadline after each character is ready. Each window starts at verified publication and lasts the agreed number of 24-hour days. Update Studio before enabling a finite window. Choose a duration from 1 to 3650 days or use `retention set --unlimited` for future invoices without deadlines. New installations default to unlimited.

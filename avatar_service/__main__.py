@@ -15,6 +15,7 @@ from threading import Event
 import time
 
 from .backup import DATABASE, create_backup, restore_backup, verify_backup
+from .economics import paid_economics
 from .inference_receipts import recover_receipts
 from .market_rates import CURRENCY, FEED, CoinGeckoRates, RatesUnavailable
 from .networks import ENVIRONMENTS, NETWORKS, PROBE_INTERVAL, endpoint_key
@@ -54,6 +55,10 @@ def arguments():
     adjust.add_argument("--per-call-micros", type=int, help="Estimated maximum cost per sketch in USD millionths")
     usage = control_actions.add_parser("usage", help="Show provider receipts and measured inference usage")
     control_actions.add_parser("delivery", help="Show observed generation and paid-to-ready times")
+    economics = control_actions.add_parser("economics", help="Report verified paid cohorts and reconciled costs")
+    economics.add_argument("--from", dest="first", type=date.fromisoformat, required=True, help="First UTC date")
+    economics.add_argument("--through", type=date.fromisoformat, required=True, help="Last UTC date, inclusive")
+    economics.add_argument("--costs", type=Path, help="JSON costs for the same paid cohorts and date range")
     control_actions.add_parser("renderer-health", help="Check whether the worker is reporting a live heartbeat")
     reconciliation = control_actions.add_parser("reconciliation-health", help="Check reconciliation on each mainnet rail")
     reconciliation.add_argument("--config", type=Path, required=True)
@@ -417,6 +422,8 @@ def run(args):
         return verify_backup(data, args.environment)
     if args.command == "restore":
         return restore_backup(args.source.expanduser(), args.data.expanduser(), args.environment)
+    if args.command == "controls" and args.control_action == "economics":
+        return paid_economics(data / DATABASE, args.environment, args.first, args.through, costs_file=args.costs)
     inspect_existing = args.command == "recovery" or (
         args.command == "controls" and args.control_action in (
             "usage", "recover-receipts", "delivery", "renderer-health", "reconciliation-health",
