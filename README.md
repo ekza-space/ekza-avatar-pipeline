@@ -1,6 +1,6 @@
 # ekza-avatar-pipeline
 
-Build rigged game characters from a sketch or a saved JSON recipe. Each build produces an editable Blender scene, a VRM 1.0 avatar with 52 mapped humanoid bones, an OMOBA-oriented GLB, a four-view preview, and a validation report with SHA-256 hashes.
+Build rigged game characters from a sketch or a saved JSON recipe. Each build produces an editable Blender scene, a VRM 1.0 avatar with 52 mapped humanoid bones, an OMOBA-oriented GLB, a four-view preview, and a validation report with SHA-256 hashes. The VRM and GLB include a square portrait in the VRM `thumbnailImage` field. [VRM 1.0 metadata](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/meta.md#metathumbnailimage)
 
 ## Quick start
 

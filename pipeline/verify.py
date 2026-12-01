@@ -343,6 +343,21 @@ def check_mesh(doc, binary, nodes, bones, joints, matrices):
     }
 
 
+def portrait_dimensions(doc, binary):
+    thumbnail = doc["extensions"]["VRMC_vrm"]["meta"].get("thumbnailImage")
+    if thumbnail is None:
+        return None
+    images = doc.get("images", [])
+    image = images[index(thumbnail, images, "portrait")]
+    require(image["mimeType"] == "image/png", "expected a PNG portrait")
+    _, raw = buffer_view(doc, binary, image["bufferView"])
+    require(len(raw) >= 24 and raw[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+            "portrait PNG header is invalid")
+    width, height = struct.unpack_from(">II", raw, 16)
+    require(width == height and 0 < width <= 4096, "portrait must be square")
+    return [width, height]
+
+
 def inspect_asset(path):
     doc, binary, digest = glb(path)
     nodes, parents, worlds = scene_graph(doc)
@@ -354,6 +369,9 @@ def inspect_asset(path):
         "nodes": len(nodes), "human_bones": len(bones), "joints": len(joints),
         "materials": len(doc["materials"]), "images": len(doc.get("images", [])), **mesh_stats,
     }
+    portrait = portrait_dimensions(doc, binary)
+    if portrait:
+        report["portrait_pixels"] = portrait
     return doc, binary, bones, report
 
 

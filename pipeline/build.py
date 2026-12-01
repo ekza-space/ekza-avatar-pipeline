@@ -498,7 +498,7 @@ def write_glb(path, document, binary):
     path.write_bytes(struct.pack("<4sIII4s",b"glTF",2,20+len(block)+len(binary),len(block),b"JSON")+block+binary)
 
 
-def export_skin(char, output):
+def export_skin(char):
     # Flatten authored colors to a single material/draw primitive for the game.
     duplicates=[]
     for source in char.skin:
@@ -568,10 +568,34 @@ def export_skin(char, output):
         },
         "humanoid":{"humanBones":bones},
     }
-    write_glb(output/(char.style["id"]+".vrm"),doc,binary)
-    nodes.append({"name":"Omoba_Facing","rotation":[0,1,0,0],"children":[i for i in roots if i!=avatar]})
-    roots[:]=[len(nodes)-1,avatar]
-    write_glb(output/(char.style["id"]+"-omoba.glb"),doc,binary)
+    return doc,binary
+
+
+def embed_portrait(doc, binary, portrait):
+    buffer=doc["buffers"][0]
+    content=binary[8:8+buffer["byteLength"]]
+    content+=b"\0"*(-len(content)%4)
+    views=doc["bufferViews"]
+    images=doc.setdefault("images",[])
+    images.append({"name":"Avatar portrait","mimeType":"image/png","bufferView":len(views)})
+    views.append({"buffer":0,"byteOffset":len(content),"byteLength":len(portrait)})
+    doc["extensions"]["VRMC_vrm"]["meta"]["thumbnailImage"]=len(images)-1
+    content+=portrait
+    buffer["byteLength"]=len(content)
+    content+=b"\0"*(-len(content)%4)
+    return struct.pack("<I4s",len(content),b"BIN\0")+content
+
+
+def write_skin_exports(output, slug, doc, binary, portrait):
+    if portrait:
+        binary=embed_portrait(doc,binary,portrait)
+    write_glb(output/(slug+".vrm"),doc,binary)
+    nodes=doc["nodes"]
+    roots=doc["scenes"][0]["nodes"]
+    skin=next(i for i in roots if "skin" in nodes[i])
+    nodes.append({"name":"Omoba_Facing","rotation":[0,1,0,0],"children":[i for i in roots if i!=skin]})
+    roots[:]=[len(nodes)-1,skin]
+    write_glb(output/(slug+"-omoba.glb"),doc,binary)
 
 
 def aim(obj,point):
@@ -664,6 +688,22 @@ def studio(char, samples):
     return camera
 
 
+def bake_portrait(char, camera):
+    head=char.arm.matrix_world @ char.arm.pose.bones[char.humanoid["head"]].head
+    target=head+Vector((0,0,.17))
+    camera.location=target+Vector((1.8,-7,.42))
+    aim(camera,target)
+    camera.data.ortho_scale=1.19
+    scene=char.scene
+    scene.render.resolution_x=512
+    scene.render.resolution_y=512
+    with tempfile.TemporaryDirectory(prefix="avatar-portrait-") as temporary:
+        path=Path(temporary)/"portrait.png"
+        scene.render.filepath=str(path)
+        bpy.ops.render.render(write_still=True)
+        return path.read_bytes()
+
+
 def bake_turnaround(char, camera, out, pixels):
     graph=bpy.context.evaluated_depsgraph_get()
     presentation=collection("Scratch · four frozen mesh views",char.scene)
@@ -697,7 +737,7 @@ def build(style,template,pixels,samples,render):
     char.compact_proportions()
     out=ROOT/style["id"]
     out.mkdir(exist_ok=True)
-    export_skin(char,out)
+    skin_doc,skin_bin=export_skin(char)
     relaxed_pose(char)
     cam=studio(char,samples)
     select([],None)
@@ -713,6 +753,8 @@ def build(style,template,pixels,samples,render):
                 view.region_3d.view_perspective="ORTHO"
     bpy.context.preferences.filepaths.save_version=0
     bpy.ops.wm.save_as_mainfile(filepath=str(out/(style["id"]+".blend")),compress=True)
+    portrait=bake_portrait(char,cam) if render else None
+    write_skin_exports(out,style["id"],skin_doc,skin_bin,portrait)
     if render:
         bake_turnaround(char,cam,out/(style["id"]+"-turnaround.png"),pixels)
     print(f"PACKED {style['id']} · {len(char.humanoid)} humanoid mappings",flush=True)
