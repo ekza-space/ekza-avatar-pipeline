@@ -243,6 +243,7 @@ def load_config(path, store: Store | None = None):
         offer = Offer(
             network, profile.kind, profile.asset, row.get("unit_atomic"), row["currency"], row["unit_minor"],
             row["revision"], valid_until, row.get("recipient") if profile.kind == "solana" else None, rate, key,
+            minimum_atomic=row.get("minimum_atomic"),
         )
         if key is None or store.rail_is_healthy(network, key):
             offers[network] = offer

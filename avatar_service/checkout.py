@@ -13,8 +13,9 @@ from .pricing import INVOICE_WINDOW
 from .private_files import open_private_file
 from .storage import is_disk_full
 from .store import (
-    CapacityExceeded, CheckoutPaused, Conflict, DeliveryWindowChanged, InferenceCapacityExceeded, Offer, RailUnavailable,
-    ReconcilerUnavailable, RendererUnavailable, StorageUnavailable, Store, TermsChanged,
+    MAX_BATCH_LINES, CapacityExceeded, CheckoutPaused, Conflict, DeliveryWindowChanged, InferenceCapacityExceeded,
+    Offer, PaymentBelowMinimum, RailUnavailable, ReconcilerUnavailable, RendererUnavailable, StorageUnavailable,
+    Store, TermsChanged,
 )
 from .studio_auth import StudioPrincipal
 from .uploads import stage_upload
@@ -79,7 +80,7 @@ class CheckoutService:
         rails = []
         paused, sketches = self._store.checkout_policy()
         terms = self._store.checkout_terms()
-        storage_lines = min(8, self._store.storage_status()["available_jobs"])
+        storage_lines = min(MAX_BATCH_LINES, self._store.storage_status()["available_jobs"])
         mainnet = self._store.environment == "mainnet"
         renderer_unavailable = mainnet and self._store.renderer_health()["status"] != "ready"
         paused = paused or renderer_unavailable or (mainnet and terms is None)
@@ -94,10 +95,14 @@ class CheckoutService:
                 if offer.network in reconciliation and not reconciliation[offer.network]["ready"]:
                     reconciliation_unavailable.append(offer.network)
                     continue
+                minimum_lines = offer.minimum_batch_lines()
+                if minimum_lines is None:
+                    continue
                 rails.append({"id": offer.network, "asset": offer.asset, "revision": offer.revision,
                               "currency": offer.currency, "unit_minor": offer.unit_minor,
-                              "fiat_decimals": offer.rate.fiat_decimals if offer.rate else 2})
-        return {"sku": SKU, "classes": list(CLASSES), "max_lines": 8, "rails": rails,
+                              "fiat_decimals": offer.rate.fiat_decimals if offer.rate else 2,
+                              "minimum_lines": minimum_lines})
+        return {"sku": SKU, "classes": list(CLASSES), "max_lines": MAX_BATCH_LINES, "rails": rails,
                 "checkouts_paused": paused, "sketches_available": sketches, "terms": terms,
                 "storage_max_lines": storage_lines, "download_days": self._store.download_days(),
                 "renderer_unavailable": renderer_unavailable, "reconciliation_unavailable": reconciliation_unavailable}
@@ -162,6 +167,8 @@ class CheckoutService:
             raise CheckoutError(503, "reconciler_unavailable") from exc
         except RailUnavailable as exc:
             raise CheckoutError(503, "rail_unavailable") from exc
+        except PaymentBelowMinimum as exc:
+            raise CheckoutError(422, "payment_below_minimum") from exc
         except CapacityExceeded as exc:
             raise CheckoutError(503, "checkout_capacity_unavailable") from exc
         except Conflict as exc:

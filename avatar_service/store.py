@@ -35,6 +35,10 @@ class RailUnavailable(CapacityExceeded):
     pass
 
 
+class PaymentBelowMinimum(ValueError):
+    pass
+
+
 class CheckoutPaused(CapacityExceeded):
     pass
 
@@ -68,6 +72,9 @@ ADDRESS = re.compile(r"0x[0-9a-f]{40}")
 PERMISSIONS = ("onlyAuthor", "onlySeparatelyLicensedPerson", "everyone")
 COMMERCIAL = ("personalNonProfit", "personalProfit", "corporation")
 ATTEMPT_LIMIT = 3
+MAX_BATCH_LINES = 8
+MAX_NATIVE_ATOMIC = 10**30 - 1
+MAX_SOL_ATOMIC = 2**64 - 1
 SECONDS_PER_DAY = 86400
 MAX_BUDGET_MICROS = 10**12
 MAX_TERMS_BYTES = 64 * 1024
@@ -330,10 +337,49 @@ class Offer:
     recipient: str | None = None
     rate: RateSnapshot | None = None
     endpoint_key: str | None = None
+    minimum_atomic: int | None = None
+
+    def __post_init__(self):
+        maximum = MAX_SOL_ATOMIC if self.kind == "solana" else MAX_NATIVE_ATOMIC
+        if self.minimum_atomic is not None and (
+            type(self.minimum_atomic) is not int or not 1 <= self.minimum_atomic <= maximum
+        ):
+            raise ValueError("Invalid minimum native payment amount")
 
     @property
     def decimals(self) -> int:
         return 9 if self.kind == "solana" else 18
+
+    def allocations(self, count: int) -> list[int]:
+        if (type(self.unit_minor) is not int or not 0 < self.unit_minor < 10**12
+                or not isinstance(self.currency, str) or not re.fullmatch(r"[A-Z]{3}", self.currency)):
+            raise ValueError("Invalid fiat price")
+        if self.rate is not None:
+            if self.unit_atomic is not None:
+                raise ValueError("Choose fixed native pricing or a rate snapshot")
+            amounts = self.rate.allocations(self.unit_minor, count, self.decimals)
+        else:
+            if type(self.unit_atomic) is not int or not 1 <= self.unit_atomic <= MAX_NATIVE_ATOMIC:
+                raise ValueError("Invalid native price")
+            amounts = [self.unit_atomic] * count
+        total = sum(amounts)
+        if min(amounts) <= 0 or total > MAX_NATIVE_ATOMIC:
+            raise ValueError("Native quote is outside the supported range")
+        if self.kind == "solana" and total > MAX_SOL_ATOMIC:
+            raise ValueError("SOL quote exceeds the transfer amount limit")
+        return amounts
+
+    def minimum_batch_lines(self) -> int | None:
+        if self.minimum_atomic is None:
+            return 1
+        for count in range(1, MAX_BATCH_LINES + 1):
+            try:
+                total = sum(self.allocations(count))
+            except ValueError:
+                return None
+            if total >= self.minimum_atomic:
+                return count
+        return None
 
 
 @dataclass(frozen=True)
@@ -395,7 +441,7 @@ def clean_line(line: dict) -> dict:
 def checkout_request(owner: str, key: str, network: str, lines: list[dict],
                      terms_acceptance: dict | None = None, download_days: int | None = None) -> tuple[list[dict], str]:
     if (not owner or not isinstance(key, str) or not KEY.fullmatch(key)
-            or not isinstance(lines, list) or not 1 <= len(lines) <= 8):
+            or not isinstance(lines, list) or not 1 <= len(lines) <= MAX_BATCH_LINES):
         raise ValueError("Invalid owner, idempotency key, or batch size")
     canonical_lines = [clean_line(line) for line in lines]
     request = {"network": network, "lines": canonical_lines}
@@ -969,24 +1015,12 @@ class Store:
                     raise ReconcilerUnavailable("Payment verification is not ready on this network")
             if offer.kind not in ("evm", "solana", "fake") or offer.valid_until < now + INVOICE_WINDOW:
                 raise CapacityExceeded("Payment offer is unavailable")
-            if (type(offer.unit_minor) is not int or not 0 < offer.unit_minor < 10**12
-                    or not isinstance(offer.currency, str) or not re.fullmatch(r"[A-Z]{3}", offer.currency)):
-                raise ValueError("Invalid fiat price")
-            if offer.rate is not None:
-                if offer.unit_atomic is not None:
-                    raise ValueError("Choose fixed native pricing or a rate snapshot")
-                if not offer.rate.fresh(now):
-                    raise CapacityExceeded("The exchange rate snapshot is stale")
-                allocations = offer.rate.allocations(offer.unit_minor, len(lines), offer.decimals)
-            else:
-                if type(offer.unit_atomic) is not int or not 0 < offer.unit_atomic < 10**30:
-                    raise ValueError("Invalid native price")
-                allocations = [offer.unit_atomic] * len(lines)
+            if offer.rate is not None and not offer.rate.fresh(now):
+                raise CapacityExceeded("The exchange rate snapshot is stale")
+            allocations = offer.allocations(len(lines))
             total = sum(allocations)
-            if min(allocations) <= 0 or total >= 10**30:
-                raise ValueError("Native quote is outside the supported range")
-            if offer.kind == "solana" and total > 2**64 - 1:
-                raise ValueError("SOL quote exceeds the transfer amount limit")
+            if offer.minimum_atomic is not None and total < offer.minimum_atomic:
+                raise PaymentBelowMinimum("The batch quote is below the payment network minimum")
             active = self._active_jobs(db, now)
             reserved = sum(active.values())
             if reserved + len(lines) > self.global_capacity or active.get(owner, 0) + len(lines) > self.account_capacity:
