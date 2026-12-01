@@ -32,7 +32,7 @@ python -m avatar_service --data runs/pilot --environment pilot \
   rail-health --config /path/to/test-rails.json --once
 ```
 
-The command reports readiness for each configured rail and exits with status 1 if any rail is unavailable or the configuration has no rails. It checks the pinned chain or cluster identity and the age of the finalized block. The freshness limit is 30 minutes for Sepolia and two minutes for BSC Testnet and Solana Devnet. Configured RPC fallbacks are tried when the initial endpoint is unavailable or returns a stale finalized head. Pilot checkout availability is independent of this diagnostic.
+The command reports readiness for each configured rail and exits with status 1 if any rail is unavailable or the configuration has no rails. It checks the pinned chain or cluster identity and the age of the finalized block. The freshness limit is 30 minutes for Sepolia and two minutes for BSC Testnet and Solana Devnet. Configured RPC fallbacks are tried when the initial endpoint is unavailable or returns a stale finalized head. Pilot checkout availability is independent of this diagnostic. Use the separate two-character wallet rehearsal to check real settlement.
 
 ## Enable live market prices
 
@@ -117,6 +117,46 @@ python3 -m avatar_service --data runs/pilot job-status --owner pilot-user --id "
 Omit `--once` to keep the reconciler or worker running. A payment must be independently verified before a job can run. A stale worker claim goes to operator review. After checking the logged failure and confirming the previous process has stopped, an operator can use `retry --id <job-id>` for a bounded rerun. The worker reuses a saved recipe and pauses on an uncertain provider call.
 
 The SOL checkout also supplies a Solana Pay transfer URL containing the exact amount and invoice reference. Set the wallet to Devnet before opening the URL. The reconciler scans finalized reference history during the invoice window and the following grace period. A discovered signature still goes through full transfer verification. ETH and BNB use submitted transaction hashes. Manual submission remains available for SOL and for timely transfers discovered after the automatic scan window.
+
+## Rehearse the three payment networks locally
+
+From the pipeline repository, run the checkout rehearsal with Blender and the service dependencies installed. Choose a new output directory whose parent already exists. Pass the OMOBA runtime validator to include native import validation.
+
+```sh
+python -m tools.rehearse_paid_pilot \
+  --output /tmp/avatar-pilot-rehearsal-01 \
+  --blender /path/to/Blender \
+  --runtime-validator /path/to/validate-runtime-vrm
+```
+
+The command starts a signed FastAPI service and local fixtures for Sepolia, BSC Testnet, and Solana Devnet. It rehearses two characters on each rail. The flow waits for simulated finality, checks that a repeated proof leaves the same two paid jobs, cancels and confirms a refund on one line, and renders the other in Blender. It checks every artifact download and checksum, verifies that another account gets a 404 on the VRM, and restores all three delivered bundles from a verified backup.
+
+The output contains `report.json`, the isolated service data, and the backup and restored copies. Read the three cases for order references, artifact kinds, receipt status, checksums, and measured render time. This exercise uses synthetic RPC responses and payments. Use the testnet checkout workflow above for separate wallet, provider, and treasury rehearsals before commercial rollout.
+
+For a local Studio import rehearsal, pass `--buyer <studio-account-uuid>` for an account in the isolated Registry test project. The fixture invoices then belong to that account. Follow Registry's generated avatar rehearsal to verify private import and repeat requests from its Studio session.
+
+## Rehearse a paid order with a testnet wallet
+
+Run this for each of `ethereum-sepolia`, `bsc-testnet`, and `solana-devnet`, with a fresh output directory per network. Use configured testnet RPCs that provide finalized history, a current test offer, and public receiving addresses controlled by the test operator. The buyer needs testnet funds and gas. The rehearsal exchanges signed requests with its own loopback FastAPI instance and uses the normal payment adapters and worker. The two characters use saved recipes, so no inference key is needed.
+
+```sh
+python -m tools.rehearse_testnet_order \
+  --output /tmp/avatar-sepolia-wallet-01 --config /path/to/test-rails.json \
+  prepare --network ethereum-sepolia --evm-recipient "$TESTNET_RECEIVING_ADDRESS"
+```
+
+For BSC Testnet, select `bsc-testnet` and its testnet receiving address. For Solana Devnet, omit `--evm-recipient`. The rail configuration supplies the public Solana recipient. To keep the resulting order under a disposable Studio account, pass its UUID with `--buyer`.
+
+Confirm the invoice is open, the recipient is under test operator control, and the wallet is on the matching testnet. Send the exact `wallet_amount` within the invoice's inclusion window. For Solana, open `payment_url` with a Devnet wallet that keeps the reference in the transfer instruction. Sign and send in the wallet. A repeated `prepare` with the same options prints the same invoice and job IDs, so check the wallet's transaction history before retrying any send.
+
+```sh
+python -m tools.rehearse_testnet_order \
+  --output /tmp/avatar-sepolia-wallet-01 --config /path/to/test-rails.json \
+  complete --tx-id "$TESTNET_TX_HASH" \
+  --blender /path/to/Blender --runtime-validator /path/to/validate-runtime-vrm
+```
+
+For Solana, omit `--tx-id` to exercise automatic reference discovery. The command returns 2 while settlement is pending or the invoice needs payment review. Run `complete` again with the same output directory to resume polling or verify completed deliveries. `--wait-seconds 0` performs one reconciliation pass. A completed report contains exactly one settlement, both original job IDs, and the download digests for two independently generated, native-validated VRM bundles. It also checks payment and checkout replay and verifies another account cannot download either VRM. Keep the private output for review. If any loopback RPC was configured, use its report only as rehearsal evidence for the software path.
 
 ## Review and reconcile refunds
 
