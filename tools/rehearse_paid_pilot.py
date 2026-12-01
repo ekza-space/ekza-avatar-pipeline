@@ -230,7 +230,12 @@ def check_downloads(network, client, job_path, job, *, require_native):
 
 def rehearse_network(network, client, store, rails, fixtures, clock, worker, line):
     source = fixture_address(network, 41)
-    body = {"sku": SKU, "rail": network, "lines": [line, line], "download_days": 2}
+    catalog = client.request("GET", "/v1/catalog")
+    offer = next((rail for rail in catalog["rails"] if rail["id"] == network), None)
+    require(offer is not None, f"{network}: payment network missing from the catalog")
+    terms = {key: catalog["terms"][key] for key in ("revision", "sha256")}
+    body = {"sku": SKU, "rail": network, "lines": [line, line], "download_days": catalog["download_days"],
+            "price_quote": offer["price_quote"], "terms_acceptance": terms}
     request_key = f"rehearsal-{network}"
     checkout = client.request("POST", "/v1/checkouts", 201, data=body, key=request_key)
     repeated = client.request("POST", "/v1/checkouts", 201, data=body, key=request_key)
@@ -238,6 +243,10 @@ def rehearse_network(network, client, store, rails, fixtures, clock, worker, lin
     order_id = checkout["checkout_id"]
     path = f"/v1/checkouts/{order_id}"
     invoice = checkout["invoice"]
+    require(invoice["fiat_reference"] == {"currency": offer["currency"], "minor_units": offer["unit_minor"] * 2},
+            f"{network}: the invoice differs from the displayed price")
+    require(all(invoice["terms"][key] == value for key, value in terms.items())
+            and invoice["download_days"] == catalog["download_days"], f"{network}: invoice terms changed")
     delivered, canceled = (job["id"] for job in checkout["jobs"])
     pay = fixtures.transfer(network, source, invoice["recipient"], int(invoice["amount_atomic"]), clock(), invoice["reference"])
     proof = {"tx_id": pay.tx_id}
@@ -278,7 +287,8 @@ def rehearse_network(network, client, store, rails, fixtures, clock, worker, lin
     require(client.request("GET", f"/v1/jobs/{canceled}")["refund"]["status"] == "confirmed",
             f"{network}: buyer cannot see the confirmed refund")
     return {"network": network, "checkout_id": order_id, "delivered_job": delivered, "canceled_job": canceled,
-            "paid_jobs": 2, "refund_confirmed": True, "artifacts": downloads, "render_seconds": render_seconds}
+            "paid_jobs": 2, "refund_confirmed": True, "artifacts": downloads, "render_seconds": render_seconds,
+            "fiat_reference": invoice["fiat_reference"], "terms_revision": terms["revision"]}
 
 
 class RehearsalClock:
@@ -301,6 +311,7 @@ def run(output: Path, blender: Path, runtime_validator: Path | None, *, buyer: s
     clock = RehearsalClock()
     store = Store(data / DATABASE, clock=clock)
     store.set_download_days(2)
+    store.publish_checkout_terms("fixture-v1", "These terms apply to the local payment rehearsal.")
     line = {"class": "warrior", "author": "Ekza Pilot Rehearsal", "recipe": json.loads(EXAMPLE.read_text("utf-8"))}
     fixtures = ChainFixtures()
     worker = Worker(store, data, blender=blender, runtime_validator=runtime_validator)
@@ -335,6 +346,9 @@ def run(output: Path, blender: Path, runtime_validator: Path | None, *, buyer: s
         order = recovered.checkout(buyer, case["checkout_id"])
         require(order["invoice"]["state"] == "settled" and order["jobs"][1]["refund"]["status"] == "confirmed",
                 "Restored order is missing its settlement or refund")
+        require(order["invoice"]["fiat_reference"] == case["fiat_reference"]
+                and all(order["invoice"]["terms"][key] == catalog["terms"][key] for key in ("revision", "sha256", "text")),
+                "Restored order is missing its original price or terms")
         for kind, artifact in case["artifacts"].items():
             with service.artifact(StudioPrincipal(buyer), case["delivered_job"], kind) as download:
                 require(sha256(download.stream.read()).hexdigest() == artifact["sha256"],

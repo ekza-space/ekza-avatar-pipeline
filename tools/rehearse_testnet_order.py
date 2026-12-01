@@ -154,6 +154,11 @@ def prepare(output, config, network, buyer, evm_recipient, sketch_plan=None):
             store.set_download_days(DOWNLOAD_DAYS)
             if evm_recipient is not None:
                 store.import_deposits(network, [evm_recipient])
+            catalog = client.request("GET", "/v1/catalog")
+            offer = next((rail for rail in catalog["rails"] if rail["id"] == network), None)
+            require(offer is not None, "The selected rail is unavailable in the checkout catalog")
+            plan["request"]["price_quote"] = offer["price_quote"]
+            save_json(plan_path, plan)
             if "sketches" in plan:
                 stage_sketches(client, store, plan, plan_path)
         order = client.request("POST", "/v1/checkouts", 201, data=plan["request"], key=CHECKOUT_KEY)

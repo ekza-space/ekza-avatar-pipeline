@@ -143,7 +143,7 @@ python -m tools.rehearse_paid_pilot \
 
 The command starts a signed FastAPI service and local fixtures for Sepolia, BSC Testnet, and Solana Devnet. It rehearses two characters on each rail. The flow waits for simulated finality, checks that a repeated proof leaves the same two paid jobs, cancels and confirms a refund on one line, and renders the other in Blender. It checks every artifact download and checksum, verifies that another account gets a 404 on the VRM, and restores all three delivered bundles from a verified backup.
 
-The output contains `report.json`, the isolated service data, and the backup and restored copies. Read the three cases for order references, artifact kinds, receipt status, checksums, and measured render time. This exercise uses synthetic RPC responses and payments. Use the testnet checkout workflow above for separate wallet, provider, and treasury rehearsals before commercial rollout.
+The output contains `report.json`, the isolated service data, and the backup and restored copies. Each case confirms the displayed price, accepted test terms, payment, refund, artifact checksums and render time. Restore verification reads the original price and terms along with the private files. This exercise uses synthetic RPC responses and payments. Use the testnet checkout workflow above for separate wallet, provider, and treasury rehearsals before commercial rollout.
 
 For a local Studio import rehearsal, pass `--buyer <studio-account-uuid>` for an account in the isolated Registry test project. The fixture invoices then belong to that account. Follow Registry's generated avatar rehearsal to verify private import and repeat requests from its Studio session.
 
