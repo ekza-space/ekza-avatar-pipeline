@@ -1,0 +1,3 @@
+# Python 3.10+. Install only on the paid checkout API host.
+fastapi==0.141.1
+uvicorn==0.52.4

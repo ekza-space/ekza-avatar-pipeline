@@ -40,7 +40,7 @@ Use `--recipe-only` to save the validated JSON for review. Edit it and pass it t
 
 - **VRM 1.0 games.** Import `<id>.vrm` and retarget the rig to the game's animation library. An engine may also specify its own material profile, size limits, or required blend shapes.
 - **OMOBA.** Use `<id>-omoba.glb` and the class listed in `omoba-import.json`. Add `--omoba-assets /path/to/omoba-bevy/client/assets` to create a local asset overlay and `omoba-env.sh`. To validate both exports with OMOBA, pass `--runtime-validator /path/to/validate-runtime-vrm`. Published skins follow OMOBA's game profile, class binding, and asset approval process.
-- **Ekza Studio.** Import the VRM or GLB for editing. The recipe, `job.json`, and `verification.json` define the files a future Studio job adapter can exchange with the CLI.
+- **Ekza Studio.** Import the VRM or GLB for editing. The paid-job pilot exposes a signed checkout API with private artifact downloads for Studio server builds.
 
 ### OMOBA Combat Test
 
@@ -64,3 +64,9 @@ export OMOBA_MATCH_MODE=dev OMOBA_COMBAT_SANDBOX=1
 Run `python3 -B -m unittest discover -v`. The tests use mock API responses, fixture recipes, and temporary asset directories. Each full build validates the humanoid hierarchy, skin weights, export orientation, and artifact formats and dimensions.
 
 The bundled template contains the rig extracted from Wotori's OMOBA Set 01 Warrior scene, created with Codex. The builder and validator are based on OMOBA Shape Parade Set 02. Input sketches are read from user-supplied paths, API keys are read from the environment, and generated assets are written to the output directory.
+
+## Paid generation specifications
+
+[Product, FastAPI service, and payment verification](docs/paid-generation/README.md) describe the Studio checkout, single-host Blender queue, and verification for ETH, SOL, and BNB.
+
+[Local paid-job pilot](docs/local-paid-pilot.md) documents the FastAPI setup, Studio server integration, worker, and testnet verification flow.
