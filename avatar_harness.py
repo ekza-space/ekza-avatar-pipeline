@@ -29,12 +29,14 @@ CLASSES = (
     "orbitwright", "riftshot", "chainkeeper", "frostguard", "adventurer",
 )
 OPTIONS = {
-    "head": ("seed", "shield", "wedge", "visor", "petal", "loaf", "disc", "anvil", "diamond", "flame", "orb"),
+    "head": ("seed", "shield", "wedge", "visor", "petal", "loaf", "disc", "anvil", "diamond", "flame", "orb",
+             "wide_brim_hat", "pointed_cowl"),
     "body": ("drop", "bell", "block", "boulder", "kite", "column"),
     "face": ("dash", "frame", "bold", "moon", "dots", "smile", "sun", "hood"),
     "detail": (
         "shoulder", "crescent", "brim", "halo", "brow", "rays", "antenna", "apron",
         "cheek", "latch", "sash", "petal", "cuff", "orbit", "comet", "mitts", "antennae", "cape", "plate",
+        "edged_cape", "contrast_mantle",
     ),
 }
 SKETCH_OUTFITS = {
@@ -163,8 +165,14 @@ Return only a JSON object. No code and no filenames.
 Choose face "hood" for a large dark opening surrounded by fabric. A narrow
 horizontal opening in a solid helmet is a "dash", even when its eyes are hidden.
 Choose detail "plate" for broad rigid shoulder and forearm armor, even when
-there is a scarf. Its accent color is the visible plate material. Choose detail
-"cape" for a prominent hanging cloak. Its accent color is the cloak fabric.
+there is a scarf. Its accent color is the visible plate material.
+Choose head "wide_brim_hat" for a hat with a broad horizontal brim and a tapered crown.
+Choose head "pointed_cowl" for a tall angular hood with a dark diamond-shaped
+opening and contrasting pointed crest. These two head profiles include a shaded face.
+Choose detail "edged_cape" for a cloak in the torso color with a contrasting trim.
+Choose "contrast_mantle" for a solid accent-colored shoulder mantle over a cloak
+in the torso color with contrasting trim. For a solid cloak in the accent color,
+choose "cape". For edged cloaks, choose the trim color as accent.
 
 Include the three named head dimensions. If the image leaves a dimension unclear,
 use 0.75 for width, 0.59 for height, or 0.52 for depth. Keep estimates within the

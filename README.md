@@ -14,6 +14,8 @@ python3 avatar_harness.py \
 
 A version 1 recipe defines head and body shapes, proportions, colors, and a detail preset. The builder combines these into a stylized character. Use the `hood` face for a dark hood opening, the `cape` detail for a skinned cloak and front mantle, or the `plate` detail for pauldrons, forearm plates, and boots in the accent color. Custom garment cuts, complex hair, facial expressions, and props require additional templates or editing in Blender. Use a new output directory for each build.
 
+The `wide_brim_hat` and `pointed_cowl` head profiles include a shaded face and their own silhouettes. Use `edged_cape` for a cloak and mantle in the torso color with accent-colored trim. Use `contrast_mantle` for a solid accent-colored mantle over the same edged cloak.
+
 ## Generate a recipe from a sketch
 
 Choose a model that supports image input and is available in your API account. Set the API key in your environment. The selected provider receives the sketch and your art brief.

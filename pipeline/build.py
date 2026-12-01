@@ -189,7 +189,54 @@ class Character:
     def world_head(self, point):
         return self.head_center+self.head_rotation@Vector(point)
 
+    def wide_brim_hat(self):
+        w, h, d = self.head_size
+        self.loft("Head · shaded face beneath hat", [
+            ((0, 0, -.48*h), .14*w, .20*d),
+            ((0, -.03*d, -.36*h), .24*w, .29*d),
+            ((0, 0, -.15*h), .28*w, .34*d),
+            ((0, 0, .19*h), .25*w, .30*d),
+        ], self.ink_face, "head", 12, transform=self.world_head)
+        self.loft("Hat · broad brim and tapered crown", [
+            ((0, 0, .04*h), .79*w, .70*d),
+            ((0, 0, .10*h), .83*w, .73*d),
+            ((0, 0, .21*h), .35*w, .39*d),
+            ((0, .04*d, .58*h), .23*w, .26*d),
+            ((0, .05*d, .64*h), .16*w, .20*d),
+        ], self.primary, "head", 16, transform=self.world_head)
+
+    def pointed_cowl(self):
+        w, h, d = self.head_size
+        # Front diamond, rear taper, and a single crest from peak to brow.
+        opening = [
+            (0, -.38*d, .26*h), (.22*w, -.31*d, -.05*h),
+            (0, -.39*d, -.46*h), (-.22*w, -.31*d, -.05*h),
+        ]
+        shell = opening + [
+            (0, -.27*d, .76*h), (.33*w, -.02*d, -.04*h),
+            (0, .56*d, .01*h), (-.33*w, -.02*d, -.04*h),
+        ]
+        self.weighted("Cowl · faceted shell", [self.world_head(p) for p in shell], [
+            (4, 0, 1, 5), (5, 1, 2), (5, 2, 6), (4, 5, 6),
+            (4, 7, 3, 0), (7, 2, 3), (7, 6, 2), (4, 6, 7),
+        ], self.primary, "head")
+        rim = [(x, y-.016, z) for x, y, z in opening]
+        inner = [(x*.83, y-.015, -.06*h+(z+.06*h)*.86) for x, y, z in opening]
+        self.weighted("Cowl · diamond trim and crest", [
+            self.world_head(p) for p in rim + inner + [(0, -.28*d-.008, .76*h)]
+        ], [(i, (i+1)%4, (i+1)%4+4, i+4) for i in range(4)] +
+            [(8, 0, 1), (8, 3, 0)], self.accent, "head")
+        self.weighted("Cowl · shaded recess", [
+            self.world_head(p) for p in inner + [(0, -.17*d, -.06*h)]
+        ], [(i, (i+1)%4, 4) for i in range(4)], self.ink_face, "head")
+
     def head(self):
+        if self.style["head"] == "wide_brim_hat":
+            self.wide_brim_hat()
+            return
+        if self.style["head"] == "pointed_cowl":
+            self.pointed_cowl()
+            return
         w,h,d=self.head_size
         profile=HEADS[self.style["head"]]
         expo=.69 if self.style["head"] in {"anvil","loaf","visor","shield"} else .94
@@ -347,19 +394,33 @@ class Character:
         for suffix,side in (("L",1),("R",-1)):
             self.limb(suffix,side)
 
-    def cape_panel(self, name, rows, weights):
+    def cape_panel(self, name, rows, weights, edged=False):
+        if edged:
+            # Share the cloth geometry and skin weights across the trim.
+            rows = [[row[0], Vector(row[0]).lerp(Vector(row[1]), .20), *row[1:-1],
+                     Vector(row[-1]).lerp(Vector(row[-2]), .20), row[-1]] for row in rows]
+            hem = [Vector(end).lerp(Vector(previous), .16) for end, previous in zip(rows[-1], rows[-2])]
+            before, after = weights[-2:]
+            hem_weights = {bone: .16*before.get(bone, 0)+.84*after.get(bone, 0)
+                           for bone in sorted(before.keys() | after.keys())}
+            rows = [*rows[:-1], hem, rows[-1]]
+            weights = (*weights[:-1], hem_weights, weights[-1])
         columns = len(rows[0])
         surface = [point for row in rows for point in row]
         thickness = .006
         points = [(x, y + offset, z) for offset in (0, thickness) for x, y, z in surface]
         row_weights = [weight for weight in weights for _ in range(columns)]
         faces = []
+        trim_faces = []
         for row in range(len(rows) - 1):
             for column in range(columns - 1):
+                if edged and (row == len(rows)-2 or column in (0, columns-2)):
+                    trim_faces.extend((len(faces), len(faces)+1))
                 top = row * columns + column
                 bottom = top + columns
                 faces.extend(((top, bottom, top + 1), (top + 1, bottom, bottom + 1)))
         count = len(surface)
+        side_count = len(faces)
         faces += [tuple(index + count for index in reversed(face)) for face in faces]
         boundary = [
             *range(columns),
@@ -369,7 +430,12 @@ class Character:
         ]
         for current, following in zip(boundary, boundary[1:] + boundary[:1]):
             faces.append((current, following, following + count, current + count))
-        self.weighted(name, points, faces, self.accent, row_weights * 2)
+        part = self.weighted(name, points, faces, self.color if edged else self.accent, row_weights * 2)
+        if edged:
+            part.data.materials.append(self.accent)
+            for front_index in trim_faces:
+                part.data.polygons[front_index].material_index = 1
+                part.data.polygons[front_index+side_count].material_index = 1
 
     def cape(self, width, depth):
         # The neckline follows the upper chest. The hem follows the spine and
@@ -390,20 +456,21 @@ class Character:
         def scaled(rows):
             return [[(x * width, y * depth, z) for x, y, z in row] for row in rows]
 
+        detail = self.style["detail"]
         self.cape_panel("Cape · faceted back drape", scaled(back), (
             {"upper_chest": 1},
             {"upper_chest": .72, "chest": .28},
             {"chest": .40, "spine": .60},
             {"spine": .55, "hips": .45},
             {"spine": .35, "hips": .65},
-        ))
+        ), edged=detail != "cape")
         self.cape_panel("Cape · cross-body mantle", scaled(front), (
             {"upper_chest": 1}, {"upper_chest": .70, "chest": .30}, {"chest": .60, "upper_chest": .40},
-        ))
+        ), edged=detail == "edged_cape")
 
     def body_detail(self,w,depth):
         detail=self.style["detail"]
-        if detail == "cape":
+        if detail in {"cape", "edged_cape", "contrast_mantle"}:
             self.cape(w,depth)
         if detail in {"shoulder","sash","crescent","petal"}:
             sx=-1 if detail in {"sash","petal"} else 1
@@ -694,6 +761,8 @@ def bake_portrait(char, camera):
     camera.location=target+Vector((1.8,-7,.42))
     aim(camera,target)
     camera.data.ortho_scale=1.19
+    if char.style["head"] == "wide_brim_hat":
+        camera.data.ortho_scale = max(camera.data.ortho_scale, 1.8*char.head_size[0])
     scene=char.scene
     scene.render.resolution_x=512
     scene.render.resolution_y=512
@@ -721,6 +790,8 @@ def bake_turnaround(char, camera, out, pixels):
     camera.location=(0,-7.0,1.56)
     aim(camera,(0,0,.93))
     camera.data.ortho_scale=5.54
+    if char.style["head"] == "wide_brim_hat":
+        camera.data.ortho_scale = max(camera.data.ortho_scale, 2*(2.30 + .83*char.head_size[0]))
     char.scene.render.resolution_x=pixels
     char.scene.render.resolution_y=pixels//2
     char.scene.render.filepath=str(out)
