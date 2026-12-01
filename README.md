@@ -1,0 +1,66 @@
+# ekza-avatar-pipeline
+
+Build rigged game characters from a sketch or a saved JSON recipe. Each build produces an editable Blender scene, a VRM 1.0 avatar with 52 mapped humanoid bones, an OMOBA-oriented GLB, a four-view preview, and a validation report with SHA-256 hashes.
+
+## Quick start
+
+You need Python 3.9 or later and Blender. The pipeline has been tested with Blender 5.0.1. The scripts, shape profiles, sample recipe, and rig are included. The CLI detects Blender on your PATH or in the standard macOS application directory. Use `--blender /path/to/blender` to select a different installation.
+
+```sh
+python3 avatar_harness.py \
+  --spec examples/warrior-sketch.json --author "Your name" \
+  --output runs/red-hood
+```
+
+A version 1 recipe defines head and body shapes, proportions, colors, and an accent. The builder combines those presets into a stylized character. Custom garment cuts, complex hair, facial expressions, and props require additional templates or editing in Blender. Use a new output directory for each build.
+
+## Generate a recipe from a sketch
+
+Choose a model that supports image input and is available in your API account. Set the API key in your environment. The selected provider receives the sketch and your art brief.
+
+| Provider | Environment variable | API |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | Responses |
+| `anthropic` | `ANTHROPIC_API_KEY` | Claude Messages |
+| `compatible` | `AVATAR_COMPATIBLE_API_KEY` | Chat Completions with image input. Set `--base-url`, for example `http://127.0.0.1:8000/v1`. |
+
+The compatible provider accepts a loopback endpoint without a key. To use another provider, generate a recipe separately and pass it to `--spec`.
+
+```sh
+python3 avatar_harness.py \
+  --sketch /path/to/turnaround.png --provider openai --model "$AVATAR_MODEL" \
+  --id crimson-warden --hero-class warrior --author "Your name" \
+  --brief "Keep the angular red hood and a clear silhouette" \
+  --output runs/crimson-warden
+```
+
+Use `--recipe-only` to save the validated JSON for review. Edit it and pass it to `--spec` to rebuild without another API call. Blender receives validated recipe data. Set author and usage metadata with `--author`, `--avatar-permission`, `--commercial-usage`, and `--allow-redistribution`.
+
+## Game integration
+
+- **VRM 1.0 games.** Import `<id>.vrm` and retarget the rig to the game's animation library. An engine may also specify its own material profile, size limits, or required blend shapes.
+- **OMOBA.** Use `<id>-omoba.glb` and the class listed in `omoba-import.json`. Add `--omoba-assets /path/to/omoba-bevy/client/assets` to create a local asset overlay and `omoba-env.sh`. To validate both exports with OMOBA, pass `--runtime-validator /path/to/validate-runtime-vrm`. Published skins follow OMOBA's game profile, class binding, and asset approval process.
+- **Ekza Studio.** Import the VRM or GLB for editing. The recipe, `job.json`, and `verification.json` define the files a future Studio job adapter can exchange with the CLI.
+
+### OMOBA Combat Test
+
+Build an overlay, then use a compatible OMOBA dev or QA build on a dedicated loopback port.
+
+```sh
+python3 avatar_harness.py \
+  --spec examples/warrior-sketch.json --author "Your name" \
+  --omoba-assets /path/to/omoba-bevy/client/assets \
+  --output runs/red-hood-omoba
+
+source runs/red-hood-omoba/omoba-env.sh
+export SERVER_ADDR=127.0.0.1:4010 GAME_SERVER_ADDR=127.0.0.1:4010
+export OMOBA_MATCH_MODE=dev OMOBA_COMBAT_SANDBOX=1
+/path/to/omoba-bevy/target/debug/server &
+/path/to/omoba-bevy/target/debug/client --combat-test --hero warrior --avatar avatar-red-hood
+```
+
+## Verification and provenance
+
+Run `python3 -B -m unittest discover -v`. The tests use mock API responses, fixture recipes, and temporary asset directories. Each full build validates the humanoid hierarchy, skin weights, export orientation, and artifact formats and dimensions.
+
+The bundled template contains the rig extracted from Wotori's OMOBA Set 01 Warrior scene, created with Codex. The builder and validator are based on OMOBA Shape Parade Set 02. Input sketches are read from user-supplied paths, API keys are read from the environment, and generated assets are written to the output directory.

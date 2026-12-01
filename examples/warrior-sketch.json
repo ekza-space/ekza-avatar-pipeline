@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "red-hood",
+  "class": "warrior",
+  "name": "Red Hood",
+  "head": "diamond",
+  "body": "kite",
+  "face": "dash",
+  "detail": "sash",
+  "head_size": [0.68, 0.59, 0.53],
+  "width": 0.53,
+  "tilt": 3,
+  "colors": ["BD3F4E", "665C77", "F0DACF"],
+  "intent": "Geometric study of the Set 01 warrior with a crimson angular hood, a dark visor mark and a diagonal light accent. A full asymmetric cape and separate sword need custom geometry."
+}
