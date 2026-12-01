@@ -88,7 +88,11 @@ class CheckoutService:
         reconciliation = self._store.reconciliation_health({
             offer.network: offer.endpoint_key for offer in offers.values()
         }) if mainnet and offers else {}
+        deposits = self._store.available_deposit_counts(
+            offer.network for offer in offers.values() if offer.kind == "evm"
+        )
         reconciliation_unavailable = []
+        deposits_unavailable = []
         for offer in offers.values():
             if (offer.kind in ("evm", "solana") and offer.valid_until >= now + INVOICE_WINDOW
                     and (offer.rate is None or offer.rate.fresh(now))):
@@ -98,6 +102,9 @@ class CheckoutService:
                 minimum_lines = offer.minimum_batch_lines()
                 if minimum_lines is None:
                     continue
+                if offer.kind == "evm" and not deposits[offer.network]:
+                    deposits_unavailable.append(offer.network)
+                    continue
                 rails.append({"id": offer.network, "asset": offer.asset, "revision": offer.revision,
                               "currency": offer.currency, "unit_minor": offer.unit_minor,
                               "fiat_decimals": offer.rate.fiat_decimals if offer.rate else 2,
@@ -106,7 +113,8 @@ class CheckoutService:
                 "checkouts_paused": paused, "sketches_available": sketches, "sketch_outfits": list(SKETCH_OUTFITS),
                 "terms": terms,
                 "storage_max_lines": storage_lines, "download_days": self._store.download_days(),
-                "renderer_unavailable": renderer_unavailable, "reconciliation_unavailable": reconciliation_unavailable}
+                "renderer_unavailable": renderer_unavailable, "reconciliation_unavailable": reconciliation_unavailable,
+                "deposits_unavailable": deposits_unavailable}
 
     def upload(self, actor: StudioPrincipal, stream: BinaryIO) -> dict:
         try:

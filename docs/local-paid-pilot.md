@@ -23,6 +23,14 @@ Create an operator configuration outside source control. The following Sepolia e
 
 Set `quote_valid_until` to a Unix timestamp that covers the invoice's fifteen-minute inclusion window. For FX pricing, replace `unit_atomic` with a `rate` object that contains `source`, `fiat_per_coin` as a decimal string, `observed_at` as a Unix timestamp, and optionally `fiat_decimals` (defaults to 2). A snapshot remains eligible for a new order for three minutes. The service prices the whole batch once, locks the amount, and stores the snapshot with the invoice. Use `bsc-testnet` for BNB and `solana-devnet` for SOL. A Solana entry also takes a public base58 `recipient`. The reconciliation process checks the endpoint's chain identity against the testnet profile, including the pinned Solana Devnet genesis hash. EVM rails draw a different receiving address for each invoice from a merchant-managed JSON array of public addresses.
 
+### Check receiving address inventory
+
+```bash
+python -m avatar_service --data runs/pilot controls deposits
+```
+
+The command shows the number of unassigned receiving addresses for each EVM rail in the chosen environment. When a pool runs out, Studio pauses new invoices for that network and continues serving existing orders. Import fresh public addresses using `import-deposits` before reopening sales. A batch uses one address for its invoice.
+
 ### Set a minimum payment per network
 
 Set `minimum_atomic` on a rail to require a minimum native amount for the whole batch. Use a positive integer in the native asset's smallest unit. The service checks the exact rounded batch price and shows the required number of characters in Studio. A rail is omitted from the catalog while the largest supported batch is below its minimum. Leaving the setting out lets a single valid character use the rail. Apply the minimum to new checkouts by updating the rail configuration. Existing invoices keep their original amounts.

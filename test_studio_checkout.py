@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from avatar_service.checkout import CheckoutError, CheckoutService
-from avatar_service.rails import Evidence
+from avatar_service.rails import Evidence, base58_encode
 from avatar_service.store import Offer, Store
 from avatar_service.studio_auth import AUDIENCE, ISSUER, TOKEN_TYPE, InvalidAssertion, StudioAssertions, StudioPrincipal
 from test_paid_service import BLOCK, LINE, RECIPIENT, TX
@@ -120,6 +120,30 @@ class CheckoutServiceTests(unittest.TestCase):
     def test_catalog_omits_expired_rail(self):
         self.offers[self.offer.network] = replace(self.offer, valid_until=1100)
         self.assertEqual(self.service.catalog()["rails"], [])
+
+    def test_catalog_pauses_exhausted_deposits_and_keeps_existing_invoices(self):
+        eth, sol = self.offer.network, "solana-devnet"
+        self.offers[sol] = Offer(sol, "solana", "SOL", 100, "USD", 250, "retail-v1", 5000, base58_encode(b"s" * 32))
+        self.assertEqual([rail["id"] for rail in self.service.catalog()["rails"]], [eth, sol])
+
+        order = self.create()
+        catalog = self.service.catalog()
+        self.assertEqual([rail["id"] for rail in catalog["rails"]], [sol])
+        self.assertEqual(catalog["deposits_unavailable"], [eth])
+        self.assertEqual(self.store.available_deposit_counts([eth]), {eth: 0})
+        self.assert_code("rail_unavailable", 503, self.service.create, self.bob, "empty-pool-key", self.body)
+        self.assertEqual(self.service.list_checkouts(self.bob)["items"], [])
+        self.assertEqual(self.create(), order)
+        self.service.proof(self.alice, order["checkout_id"], {"tx_id": TX})
+        self.assertTrue(self.store.settle(order["checkout_id"], Evidence(eth, TX, 100, RECIPIENT, None, BLOCK, 1000)))
+
+        new_address = "0x" + "ac" * 20
+        self.store.import_deposits(eth, [RECIPIENT, new_address])
+        catalog = self.service.catalog()
+        self.assertEqual(catalog["deposits_unavailable"], [])
+        self.assertEqual([rail["id"] for rail in catalog["rails"]], [eth, sol])
+        second = self.service.create(self.bob, "empty-pool-key", self.body)
+        self.assertEqual(second["invoice"]["recipient"], new_address)
 
     def test_successful_artifact_is_private_and_cannot_escape_through_symlinks(self):
         first = self.create()

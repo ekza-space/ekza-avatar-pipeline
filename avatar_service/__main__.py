@@ -55,6 +55,7 @@ def arguments():
     adjust.add_argument("--per-call-micros", type=int, help="Estimated maximum cost per sketch in USD millionths")
     usage = control_actions.add_parser("usage", help="Show provider receipts and measured inference usage")
     control_actions.add_parser("delivery", help="Show observed generation and paid-to-ready times")
+    control_actions.add_parser("deposits", help="Show remaining EVM receiving addresses by network")
     economics = control_actions.add_parser("economics", help="Report verified paid cohorts and reconciled costs")
     economics.add_argument("--from", dest="first", type=date.fromisoformat, required=True, help="First UTC date")
     economics.add_argument("--through", type=date.fromisoformat, required=True, help="Last UTC date, inclusive")
@@ -427,7 +428,7 @@ def run(args):
         return paid_economics(data / DATABASE, args.environment, args.first, args.through, costs_file=args.costs)
     inspect_existing = args.command == "recovery" or (
         args.command == "controls" and args.control_action in (
-            "usage", "recover-receipts", "delivery", "renderer-health", "reconciliation-health",
+            "usage", "recover-receipts", "delivery", "renderer-health", "reconciliation-health", "deposits",
         )
     ) or (args.command == "terms" and args.terms_action == "show") or args.command == "retention"
     if inspect_existing and not (data / DATABASE).is_file():
@@ -454,6 +455,10 @@ def run(args):
                     bytes_per_job=None if workspace is None else workspace * MIB,
                 )
             return store.storage_status()
+        if args.control_action == "deposits":
+            networks = (network for network, profile in NETWORKS.items()
+                        if profile.environment == store.environment and profile.kind == "evm")
+            return {"available_addresses": store.available_deposit_counts(networks)}
         if args.control_action == "delivery":
             return store.delivery_status()
         if args.control_action == "usage":

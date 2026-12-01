@@ -14,7 +14,7 @@ All resource routes use `/v1`. Verify the authenticated account before returning
 
 | Method and route | Contract |
 | --- | --- |
-| `GET /v1/catalog` | Return SKU revision, allowed classes and input modes, fiat reference price, active rails, limits, published terms when available, and the current `download_days` or `null`. An offline mainnet renderer sets `renderer_unavailable`. The optional recovery display uses `reconciliation_unavailable`, a list of otherwise eligible networks paused for payment verification. |
+| `GET /v1/catalog` | Return SKU revision, allowed classes and input modes, fiat reference price, active rails, limits, published terms when available, and the current `download_days` or `null`. An offline mainnet renderer sets `renderer_unavailable`. The recovery display uses `reconciliation_unavailable` for networks paused for payment verification and `deposits_unavailable` for EVM networks awaiting fresh receiving addresses. |
 | `POST /v1/uploads` | Accept one raw image body into private storage. Limit to 5 MiB and cap pixel dimensions. Recognize PNG, JPEG, and WebP by signature and dimensions. Return an opaque `input_id`, SHA-256, content type, and byte count. |
 | `POST /v1/checkouts` | Require `Idempotency-Key`. Validate accepted terms and the quoted download window, pin inputs, reserve capacity, obtain the payment destination or reference, and create one invoice with one to eight waiting jobs. Return `201` with invoice instructions and job IDs. |
 | `GET /v1/checkouts` | Return the latest twenty checkouts belonging to the authenticated account. |

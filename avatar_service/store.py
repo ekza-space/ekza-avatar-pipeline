@@ -11,7 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
-from typing import Callable
+from typing import Callable, Iterable
 from urllib.parse import urlencode
 
 from avatar_harness import CLASSES, SKETCH_OUTFITS, validate_recipe
@@ -21,6 +21,11 @@ from .networks import ENVIRONMENTS, HEALTH_TTL, NETWORKS, RECONCILER_TTL
 from .pricing import INVOICE_WINDOW, RateSnapshot
 from .rails import Evidence, InvalidProof, SignaturePage, base58_decode, base58_encode, canonical_tx_id
 from .storage import DEFAULT_JOB_RESERVE_BYTES, DEFAULT_MIN_FREE_BYTES, storage_capacity
+
+
+_AVAILABLE_DEPOSITS = """
+    FROM deposits WHERE network=? AND invoice IS NULL AND address NOT IN (SELECT address FROM retired_deposits)
+"""
 
 
 class Conflict(ValueError):
@@ -623,6 +628,11 @@ class Store:
             now = int(self.clock())
             return {network: self._reconciliation_status(db, network, key, now) for network, key in keys.items()}
 
+    def available_deposit_counts(self, networks: Iterable[str]) -> dict[str, int]:
+        with self.transaction() as db:
+            return {network: db.execute("SELECT COUNT(*) " + _AVAILABLE_DEPOSITS, (network,)).fetchone()[0]
+                    for network in networks}
+
     def import_deposits(self, network: str, addresses: list[str]) -> None:
         profile = NETWORKS.get(network)
         if ((profile is None and self.environment == "mainnet")
@@ -1038,13 +1048,10 @@ class Store:
             reference = None
             if offer.kind == "evm":
                 deposit = db.execute(
-                    """SELECT address FROM deposits WHERE network=? AND invoice IS NULL AND address NOT IN (
-                       SELECT address FROM retired_deposits
-                       ) ORDER BY address LIMIT 1""",
-                    (offer.network,),
+                    "SELECT address " + _AVAILABLE_DEPOSITS + " ORDER BY address LIMIT 1", (offer.network,),
                 ).fetchone()
                 if deposit is None:
-                    raise CapacityExceeded("No deposit addresses remain")
+                    raise RailUnavailable("No deposit addresses remain")
                 recipient = deposit["address"]
                 db.execute("UPDATE deposits SET invoice=? WHERE address=?", (invoice, recipient))
             else:
