@@ -52,6 +52,8 @@ The catalog lists supported sketch outfits in `sketch_outfits`. To fix the outfi
 
 The catalog includes `minimum_lines` with each offered network. It is the smallest batch size that meets the current native payment minimum. Checkouts below that minimum return `422 payment_below_minimum`. Studio refreshes the catalog after this response so the user can adjust the batch or pick another network.
 
+Studio sends the selected rail's `price_quote` from the catalog in `POST /v1/checkouts`. This opaque token binds the fiat price per character, currency, precision and price revision on the selected network. A changed price returns `409 price_changed` before the service reserves an invoice or address. Refresh the catalog and let the customer review the new price. The exchange rate is applied when the invoice is created, and the customer sees the locked native amount before paying. Older clients can omit the token. Retries of issued invoices reuse the original token and body.
+
 A retry of an issued checkout can recover the original invoice during a payment rail pause. A transaction ID submitted by Studio enters verification. It cannot grant the user a paid job. Use the payment reconciler for settlement.
 
 ## Studio gateway contract

@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from avatar_service.checkout import CheckoutError, CheckoutService
+from avatar_service.pricing import RateSnapshot
 from avatar_service.rails import Evidence, base58_encode
 from avatar_service.store import Offer, Store
 from avatar_service.studio_auth import AUDIENCE, ISSUER, TOKEN_TYPE, InvalidAssertion, StudioAssertions, StudioPrincipal
@@ -116,6 +117,45 @@ class CheckoutServiceTests(unittest.TestCase):
         self.assertIsNone(self.store.claim())
         self.assertEqual(self.service.job(self.alice, first["jobs"][0]["id"])["state"], "awaiting_payment")
         self.assert_code("cancel_conflict", 409, self.service.cancel, self.alice, first["jobs"][0]["id"])
+
+    def test_changed_fiat_price_waits_for_review_and_preserves_issued_invoices(self):
+        network = self.offer.network
+        self.store.import_deposits(network, ["0x" + "ac" * 20])
+        before = self.service.catalog()["rails"][0]["price_quote"]
+        body = {**self.body, "price_quote": before}
+        order = self.service.create(self.alice, "already-issued", body)
+        self.assertEqual(order["invoice"]["fiat_reference"]["minor_units"], 250)
+
+        self.offers[network] = replace(self.offer, unit_minor=300)
+        after = self.service.catalog()["rails"][0]["price_quote"]
+        self.assertNotEqual(before, after)
+        self.assert_code("price_changed", 409, self.service.create, self.bob, "stale-catalog", body)
+        self.assert_code("invalid_checkout", 422, self.service.create, self.bob, "malformed-token",
+                         {**body, "price_quote": "250"})
+        self.assertEqual(self.store.available_deposit_counts([network]), {network: 1})
+        self.assertEqual(self.service.list_checkouts(self.bob)["items"], [])
+        reviewed = {**body, "price_quote": after}
+        self.assert_code("idempotency_conflict", 409, self.service.create, self.alice, "already-issued", reviewed)
+        self.assertEqual(self.service.create(self.alice, "already-issued", body), order)
+        second = self.service.create(self.bob, "stale-catalog", reviewed)
+        self.assertEqual(second["invoice"]["fiat_reference"]["minor_units"], 300)
+
+        self.offers.clear()
+        self.assertEqual(self.service.create(self.alice, "already-issued", body), order)
+
+    def test_fiat_price_quote_survives_a_rate_update(self):
+        network = self.offer.network
+        initial = replace(self.offer, unit_atomic=None, rate=RateSnapshot("fixture", "2000", self.now))
+        self.offers[network] = initial
+        quote = self.service.catalog()["rails"][0]["price_quote"]
+        self.now += 1
+        updated = replace(initial, rate=RateSnapshot("fixture", "1000", self.now))
+        self.offers[network] = updated
+        self.assertEqual(self.service.catalog()["rails"][0]["price_quote"], quote)
+        self.assertNotEqual(initial.allocations(1), updated.allocations(1))
+        order = self.service.create(self.alice, "current-rate", {**self.body, "price_quote": quote})
+        self.assertEqual(order["invoice"]["fiat_reference"]["minor_units"], 250)
+        self.assertEqual(order["invoice"]["amount_atomic"], str(updated.allocations(1)[0]))
 
     def test_catalog_omits_expired_rail(self):
         self.offers[self.offer.network] = replace(self.offer, valid_until=1100)

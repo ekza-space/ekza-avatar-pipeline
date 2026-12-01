@@ -48,6 +48,10 @@ class CheckoutPaused(CapacityExceeded):
     pass
 
 
+class PriceChanged(Conflict):
+    pass
+
+
 class TermsChanged(Conflict):
     pass
 
@@ -355,6 +359,15 @@ class Offer:
     def decimals(self) -> int:
         return 9 if self.kind == "solana" else 18
 
+    @property
+    def fiat_decimals(self) -> int:
+        return self.rate.fiat_decimals if self.rate else 2
+
+    @property
+    def price_quote(self) -> str:
+        price = [self.network, self.revision, self.currency, self.unit_minor, self.fiat_decimals]
+        return hashlib.sha256(canonical(price).encode()).hexdigest()
+
     def allocations(self, count: int) -> list[int]:
         if (type(self.unit_minor) is not int or not 0 < self.unit_minor < 10**12
                 or not isinstance(self.currency, str) or not re.fullmatch(r"[A-Z]{3}", self.currency)):
@@ -448,8 +461,9 @@ def clean_line(line: dict) -> dict:
     }
 
 
-def checkout_request(owner: str, key: str, network: str, lines: list[dict],
-                     terms_acceptance: dict | None = None, download_days: int | None = None) -> tuple[list[dict], str]:
+def checkout_request(owner: str, key: str, network: str, lines: list[dict], *,
+                     terms_acceptance: dict | None = None, download_days: int | None = None,
+                     price_quote: str | None = None) -> tuple[list[dict], str]:
     if (not owner or not isinstance(key, str) or not KEY.fullmatch(key)
             or not isinstance(lines, list) or not 1 <= len(lines) <= MAX_BATCH_LINES):
         raise ValueError("Invalid owner, idempotency key, or batch size")
@@ -466,6 +480,10 @@ def checkout_request(owner: str, key: str, network: str, lines: list[dict],
     if download_days is not None:
         validate_download_days(download_days)
         request["download_days"] = download_days
+    if price_quote is not None:
+        if not isinstance(price_quote, str) or not re.fullmatch(r"[a-f0-9]{64}", price_quote):
+            raise ValueError("Invalid price quote")
+        request["price_quote"] = price_quote
     digest = hashlib.sha256(canonical(request).encode()).hexdigest()
     return canonical_lines, digest
 
@@ -986,8 +1004,10 @@ class Store:
             return upload_id
 
     def create_checkout(self, owner: str, key: str, offer: Offer, lines: list[dict], *,
-                        terms_acceptance: dict | None = None, download_days: int | None = None) -> dict:
-        lines, digest = checkout_request(owner, key, offer.network, lines, terms_acceptance, download_days)
+                        terms_acceptance: dict | None = None, download_days: int | None = None,
+                        price_quote: str | None = None) -> dict:
+        lines, digest = checkout_request(owner, key, offer.network, lines, terms_acceptance=terms_acceptance,
+                                         download_days=download_days, price_quote=price_quote)
         with self.transaction(write=True) as db:
             now = int(self.clock())
             previous = self._replayed_invoice(db, owner, key, digest)
@@ -1007,6 +1027,8 @@ class Store:
                 raise TermsChanged("Accept the current order terms before creating an invoice")
             if download_days != self._download_days(db):
                 raise DeliveryWindowChanged("Review the current download window before creating an invoice")
+            if price_quote is not None and price_quote != offer.price_quote:
+                raise PriceChanged("Review the current price before creating an invoice")
             sketch_count = sum("input_id" in line for line in lines)
             if sketch_count:
                 _, _, remaining = self._inference_quota(db, controls, now)
@@ -1211,8 +1233,10 @@ class Store:
         return previous
 
     def replay_checkout(self, owner: str, key: str, network: str, lines: list[dict], *,
-                        terms_acceptance: dict | None = None, download_days: int | None = None) -> dict | None:
-        _, digest = checkout_request(owner, key, network, lines, terms_acceptance, download_days)
+                        terms_acceptance: dict | None = None, download_days: int | None = None,
+                        price_quote: str | None = None) -> dict | None:
+        _, digest = checkout_request(owner, key, network, lines, terms_acceptance=terms_acceptance,
+                                     download_days=download_days, price_quote=price_quote)
         with self.transaction() as db:
             previous = self._replayed_invoice(db, owner, key, digest)
             return self._summary(db, previous, int(self.clock())) if previous is not None else None

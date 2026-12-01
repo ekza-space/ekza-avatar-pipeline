@@ -14,7 +14,8 @@ from .private_files import open_private_file
 from .storage import is_disk_full
 from .store import (
     MAX_BATCH_LINES, CapacityExceeded, CheckoutPaused, Conflict, DeliveryWindowChanged, InferenceCapacityExceeded,
-    Offer, PaymentBelowMinimum, RailUnavailable, ReconcilerUnavailable, RendererUnavailable, StorageUnavailable,
+    Offer, PaymentBelowMinimum, PriceChanged, RailUnavailable, ReconcilerUnavailable, RendererUnavailable,
+    StorageUnavailable,
     Store, TermsChanged,
 )
 from .studio_auth import StudioPrincipal
@@ -107,7 +108,7 @@ class CheckoutService:
                     continue
                 rails.append({"id": offer.network, "asset": offer.asset, "revision": offer.revision,
                               "currency": offer.currency, "unit_minor": offer.unit_minor,
-                              "fiat_decimals": offer.rate.fiat_decimals if offer.rate else 2,
+                              "fiat_decimals": offer.fiat_decimals, "price_quote": offer.price_quote,
                               "minimum_lines": minimum_lines})
         return {"sku": SKU, "classes": list(CLASSES), "max_lines": MAX_BATCH_LINES, "rails": rails,
                 "checkouts_paused": paused, "sketches_available": sketches, "sketch_outfits": list(SKETCH_OUTFITS),
@@ -134,19 +135,20 @@ class CheckoutService:
         required = {"sku", "rail", "lines"}
         if (
             key is None or not isinstance(body, dict) or not required <= body.keys()
-            or body.keys() - required - {"terms_acceptance", "download_days"}
+            or body.keys() - required - {"terms_acceptance", "download_days", "price_quote"}
             or body["sku"] != SKU or not isinstance(body["rail"], str) or not isinstance(body["lines"], list)
         ):
             raise CheckoutError(422, "invalid_checkout")
         terms_acceptance = body.get("terms_acceptance")
         download_days = body.get("download_days")
+        price_quote = body.get("price_quote")
         offer = self._offers().get(body["rail"])
         if offer is None or offer.kind not in ("evm", "solana"):
             # A valid retry can retrieve its original invoice during a rail pause.
             try:
                 result = self._store.replay_checkout(
                     actor.account_id, key, body["rail"], body["lines"], terms_acceptance=terms_acceptance,
-                    download_days=download_days,
+                    download_days=download_days, price_quote=price_quote,
                 )
             except Conflict as exc:
                 raise CheckoutError(409, "idempotency_conflict") from exc
@@ -158,8 +160,10 @@ class CheckoutService:
         try:
             return self._checkout_view(self._store.create_checkout(
                 actor.account_id, key, offer, body["lines"], terms_acceptance=terms_acceptance,
-                download_days=download_days,
+                download_days=download_days, price_quote=price_quote,
             ))
+        except PriceChanged as exc:
+            raise CheckoutError(409, "price_changed") from exc
         except TermsChanged as exc:
             raise CheckoutError(409, "terms_changed") from exc
         except DeliveryWindowChanged as exc:
