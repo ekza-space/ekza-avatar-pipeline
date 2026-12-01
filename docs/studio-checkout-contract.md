@@ -48,6 +48,8 @@ Pass the assertion as `Authorization: Bearer <assertion>`. Sign the exact target
 
 FastAPI caps sketch bodies at 5 MiB, checkout JSON at 288 KiB, and payment-proof JSON at 1 KiB. GET and cancellation requests use empty bodies. For artifacts, return a private response from the open `ArtifactDownload.stream` and close it on completion or disconnect. Set a fixed content type, safe filename, length, and `Cache-Control: private, no-store`. Job status exposes artifact IDs and digests. Filesystem references stay in the server's storage record.
 
+The catalog lists supported sketch outfits in `sketch_outfits`. To fix the outfit for a sketch line, include `outfit` with one of those values in the signed checkout body. The supported options are `plate` and `cape`. Omit the field for automatic selection. A saved recipe supplies its own detail profile. Checkout responses include any explicit selection in `jobs[].outfit`.
+
 The catalog includes `minimum_lines` with each offered network. It is the smallest batch size that meets the current native payment minimum. Checkouts below that minimum return `422 payment_below_minimum`. Studio refreshes the catalog after this response so the user can adjust the batch or pick another network.
 
 A retry of an issued checkout can recover the original invoice during a payment rail pause. A transaction ID submitted by Studio enters verification. It cannot grant the user a paid job. Use the payment reconciler for settlement.

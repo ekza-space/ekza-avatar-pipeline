@@ -56,6 +56,20 @@ class RecipeTests(unittest.TestCase):
             self.assertLessEqual(len(written["intent"]), 360)
             self.assertNotIn("\n", written["intent"])
 
+    def test_sketch_outfit_is_authoritative_when_the_provider_picks_another_profile(self):
+        recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        reply = {key: recipe[key] for key in harness.MODEL_FIELDS}
+        reply["detail"] = "cape"
+        args = harness.arguments(["--sketch", "draft.png", "--provider", "openai", "--model", "fixture",
+                                  "--id", "draft-skin", "--hero-class", "frostguard", "--outfit", "plate",
+                                  "--recipe-only", "--output", "/tmp/unused"])
+        with patch.object(harness, "propose", return_value=json.dumps(reply)) as api:
+            self.assertEqual(harness.recipe_from_sketch(args, SKETCH)["detail"], "plate")
+            api.assert_called_once()
+            self.assertEqual(api.call_args.args[3]["properties"]["detail"]["enum"], ["plate"])
+            self.assertIn('customer selected the "plate" outfit', api.call_args.args[2])
+        self.assertIn("cape", harness.MODEL_SCHEMA["properties"]["detail"]["enum"])
+
     def test_cloak_and_plate_profiles_are_compatible_with_version_one_recipes(self):
         recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         self.assertEqual(harness.validate_recipe(recipe), recipe)

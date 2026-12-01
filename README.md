@@ -34,7 +34,7 @@ python3 avatar_harness.py \
   --output runs/crimson-warden
 ```
 
-Use `--recipe-only` to save the validated JSON for review. Edit it and pass it to `--spec` to rebuild without another API call. Blender receives validated recipe data. Set author and usage metadata with `--author`, `--avatar-permission`, `--commercial-usage`, and `--allow-redistribution`.
+Choose `--outfit plate` for rigid armor or `--outfit cape` for a cloak. This choice fixes the recipe's detail profile while the model reads colors and proportions from the sketch. Use `--recipe-only` to save the validated JSON for review. Edit it and pass it to `--spec` to rebuild without another API call. Blender receives validated recipe data. Set author and usage metadata with `--author`, `--avatar-permission`, `--commercial-usage`, and `--allow-redistribution`.
 
 ## Game integration
 

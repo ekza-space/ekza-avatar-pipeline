@@ -50,8 +50,9 @@ class GenerationStagesTests(unittest.TestCase):
     def test_worker_reports_actual_sketch_render_and_validation_beginnings(self):
         upload = stage_upload(self.store, self.root, ALICE, BytesIO(SKETCH))
         self.store.set_operating_controls(daily_limit_micros=300_000, per_call_micros=300_000)
-        self.settle({"class": "warrior", "author": "Fixture", "input_id": upload["input_id"]})
+        self.settle({"class": "warrior", "author": "Fixture", "input_id": upload["input_id"], "outfit": "plate"})
         self.assert_stage("queued")
+        self.assertEqual(self.service.checkout(self.actor, self.invoice)["jobs"][0]["outfit"], "plate")
         stages = []
 
         def subprocess_fixture(command, *_args, observe=None, **_kwargs):
@@ -59,11 +60,15 @@ class GenerationStagesTests(unittest.TestCase):
             if "--recipe-only" in command:
                 stages.append("generating_recipe")
                 self.assert_stage("running", "generating_recipe")
+                self.assertEqual(command[command.index("--outfit") + 1], "plate")
                 output.mkdir()
-                (output / "spec.json").write_text(json.dumps({**LINE["recipe"], "id": self.job}), encoding="utf-8")
+                spec = {**LINE["recipe"], "id": self.job, "detail": "plate"}
+                (output / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
             else:
                 stages.append("rendering")
                 self.assert_stage("running", "rendering")
+                spec = Path(command[command.index("--spec") + 1])
+                self.assertEqual(json.loads(spec.read_text())["detail"], "plate")
                 self.assertFalse(observe())
                 (output / self.job).mkdir(parents=True)
                 (output / "verify.log").touch()
@@ -79,6 +84,7 @@ class GenerationStagesTests(unittest.TestCase):
         self.assertEqual(stages, ["generating_recipe", "rendering", "validating"])
         self.assertEqual(self.store.job(ALICE, self.job)["state"], "succeeded")
         self.assertNotIn("stage", self.store.job(ALICE, self.job))
+        self.assertEqual(self.store.job(ALICE, self.job)["outfit"], "plate")
 
     def test_saved_recipe_retries_exclude_stale_progress_and_other_accounts(self):
         self.settle(LINE)

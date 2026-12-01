@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from avatar_harness import CLASSES, MAC_BLENDER, sha256, validate_recipe
+from avatar_harness import MAC_BLENDER, sha256, validate_recipe
 from providers import PROVIDER_KEYS, provider_configured
 from .delivery import recipe_checkpoint
 from .inference_receipts import import_receipt, recover_receipts
@@ -257,8 +257,11 @@ class Worker:
             recipe.write_text(json.dumps(claim.payload["recipe"], ensure_ascii=False), encoding="utf-8")
             return recipe
 
+        outfit = claim.payload.get("outfit")
         checkpoint = job / "recipe.json"
         if checkpoint.is_file():
+            if outfit:
+                self._validate_sketch_recipe(claim, checkpoint)
             return checkpoint
         if not claim.inference_reserved:
             raise RuntimeError("recipe_outcome_unknown")
@@ -288,6 +291,8 @@ class Worker:
             "--hero-class", claim.payload["class"], f"--brief={claim.payload['brief']}",
             "--output", str(output),
         ]
+        if outfit:
+            command.extend(("--outfit", outfit))
         if self.compatible_url:
             command.extend(("--base-url", self.compatible_url))
         if self.compatible_structured_output:
@@ -302,12 +307,18 @@ class Worker:
         finally:
             import_receipt(self.store, self.root, claim.job_id, claim.fence)
         candidate = output / "spec.json"
-        spec = validate_recipe(json.loads(candidate.read_text(encoding="utf-8")))
-        if spec["id"] != claim.job_id or spec["class"] not in CLASSES or spec["class"] != claim.payload["class"]:
-            raise RuntimeError("recipe_outcome_unknown")
+        self._validate_sketch_recipe(claim, candidate)
         durable(candidate)
         if not self.store.heartbeat(claim):
             raise RuntimeError("lease_lost")
         candidate.rename(checkpoint)
         durable(job)
         return checkpoint
+
+    @staticmethod
+    def _validate_sketch_recipe(claim, recipe: Path) -> None:
+        spec = validate_recipe(json.loads(recipe.read_text(encoding="utf-8")))
+        outfit = claim.payload.get("outfit")
+        if (spec["id"] != claim.job_id or spec["class"] != claim.payload["class"]
+                or (outfit and spec["detail"] != outfit)):
+            raise RuntimeError("recipe_outcome_unknown")

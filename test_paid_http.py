@@ -11,6 +11,7 @@ from avatar_service.checkout import ArtifactDownload, CheckoutService
 from avatar_service.rails import Evidence, PaymentAmountMismatch, reconcile
 from avatar_service.store import Offer, Store
 from avatar_service.studio_auth import AUDIENCE, ISSUER, TOKEN_TYPE, StudioAssertions
+from test_backup_restore import SKETCH
 from test_paid_service import BLOCK, LINE, RECIPIENT, TX
 from test_studio_checkout import ALICE, BOB, KEY, b64
 
@@ -91,6 +92,32 @@ class PaidHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.claim())
         status = await self.request("GET", job_url)
         self.assertEqual(json.loads(status[2])["state"], "awaiting_payment")
+
+    async def test_checkout_locks_the_selected_sketch_outfit(self):
+        _, _, catalog = await self.request("GET", "/v1/catalog")
+        self.assertEqual(json.loads(catalog)["sketch_outfits"], ["plate", "cape"])
+        status, _, upload = await self.request("POST", "/v1/uploads", SKETCH, media="image/png")
+        self.assertEqual(status, 201)
+        line = {"class": "frostguard", "author": "Fixture", "input_id": json.loads(upload)["input_id"]}
+        body = {**json.loads(self.checkout), "lines": [{**line, "outfit": "plate"}]}
+        path = "/v1/checkouts"
+        plate = json.dumps(body).encode()
+        created = await self.request("POST", path, plate, key="outfit-http")
+        self.assertEqual(created[0], 201)
+        job = json.loads(created[2])["jobs"][0]
+        self.assertEqual(job["outfit"], "plate")
+        status = await self.request("GET", f"/v1/jobs/{job['id']}")
+        self.assertEqual((status[0], json.loads(status[2])["outfit"]), (200, "plate"))
+        replay = await self.request("POST", path, plate, key="outfit-http")
+        self.assertEqual((replay[0], replay[2]), (201, created[2]))
+        body["lines"][0]["outfit"] = "cape"
+        changed = await self.request("POST", path, json.dumps(body).encode(), key="outfit-http")
+        self.assertEqual(changed[0], 409)
+
+        for invalid in ({**line, "outfit": []}, {**LINE, "outfit": "plate"}):
+            body["lines"] = [invalid]
+            denied = await self.request("POST", path, json.dumps(body).encode(), key="invalid-outfit-http")
+            self.assertEqual(denied[0], 422)
 
     async def test_validates_exact_request_bytes_and_applies_body_bounds(self):
         path = "/v1/checkouts"

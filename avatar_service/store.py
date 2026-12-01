@@ -14,7 +14,7 @@ import time
 from typing import Callable
 from urllib.parse import urlencode
 
-from avatar_harness import CLASSES, validate_recipe
+from avatar_harness import CLASSES, SKETCH_OUTFITS, validate_recipe
 from providers import validate_provider_receipt
 from .delivery import WORKER_RECENT_SECONDS, delivery_report, estimate_delivery, queued_jobs, recipe_checkpoint
 from .networks import ENVIRONMENTS, HEALTH_TTL, NETWORKS, RECONCILER_TTL
@@ -403,11 +403,14 @@ def canonical(value: object) -> str:
 
 def clean_line(line: dict) -> dict:
     allowed = {"recipe", "input_id", "brief", "class", "author", "avatar_permission", "commercial_usage",
-               "allow_redistribution"}
+               "allow_redistribution", "outfit"}
     if not isinstance(line, dict) or not {"class", "author"} <= line.keys() or line.keys() - allowed:
         raise ValueError("Invalid recipe checkout line")
     if line["class"] not in CLASSES or ("recipe" in line) == ("input_id" in line):
         raise ValueError("Supply a supported class and exactly one input")
+    if "outfit" in line and ("recipe" in line or not isinstance(line["outfit"], str)
+                             or line["outfit"] not in SKETCH_OUTFITS):
+        raise ValueError("Choose a supported outfit for a sketch")
     if "recipe" in line:
         recipe = line["recipe"]
         if not isinstance(recipe, dict) or recipe.get("class") != line["class"]:
@@ -423,6 +426,8 @@ def clean_line(line: dict) -> dict:
         if not isinstance(brief, str) or len(brief) > 1500:
             raise ValueError("Brief exceeds the character limit")
         content = {"input_id": input_id, "brief": brief}
+        if "outfit" in line:
+            content["outfit"] = line["outfit"]
     author = line["author"]
     if not isinstance(author, str) or not 0 < len(author) <= 120 or author != author.strip() or not author.isprintable():
         raise ValueError("An author name is required")
@@ -1109,6 +1114,7 @@ class Store:
             state = "expired"
         jobs = db.execute(
             """SELECT j.id,j.state,j.atomic_amount,j.minor_amount,j.payload,d.job AS dispatched,
+                      json_extract(j.payload,'$.outfit') AS outfit,
                       CASE WHEN j.state='running' AND j.lease_until>? THEN j.stage END AS stage,
                       COALESCE(a.ready_at,s.ready_at) AS delivery_ready_at,a.expires_at AS delivery_expires_at,
                       a.purged_at AS delivery_purged_at
@@ -1132,6 +1138,8 @@ class Store:
             estimates = estimate_delivery(db, self.path.parent, targets, now, remaining)
         for job in jobs:
             public = {key: job[key] for key in ("id", "state", "atomic_amount", "minor_amount")}
+            if job["outfit"] is not None:
+                public["outfit"] = job["outfit"]
             if job["stage"] is not None:
                 public["stage"] = job["stage"]
             if job["id"] in refunds:
@@ -1531,6 +1539,7 @@ class Store:
             now = int(self.clock())
             row = db.execute(
                 """SELECT j.id,j.invoice AS checkout_id,j.state,j.manifest,j.error,
+                          json_extract(j.payload,'$.outfit') AS outfit,
                           CASE WHEN j.state='running' AND j.lease_until>? THEN j.stage END AS stage,
                           COALESCE(a.ready_at,s.ready_at) AS delivery_ready_at,a.expires_at AS delivery_expires_at,
                           a.purged_at AS delivery_purged_at
@@ -1545,6 +1554,8 @@ class Store:
             del result["delivery_ready_at"], result["delivery_expires_at"], result["delivery_purged_at"]
             if result["stage"] is None:
                 del result["stage"]
+            if result["outfit"] is None:
+                del result["outfit"]
             if delivery is not None:
                 result["delivery"] = delivery
             result["artifacts"] = json.loads(result.pop("manifest") or "[]")

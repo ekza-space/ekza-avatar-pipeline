@@ -37,6 +37,10 @@ OPTIONS = {
         "cheek", "latch", "sash", "petal", "cuff", "orbit", "comet", "mitts", "antennae", "cape", "plate",
     ),
 }
+SKETCH_OUTFITS = {
+    "plate": "Use the visible rigid armor color for the accent.",
+    "cape": "Use the visible cloak fabric color for the accent.",
+}
 HEAD_AXES = ("width", "height", "depth")
 HEAD_BOUNDS = ((0.64, 0.86), (0.48, 0.69), (0.41, 0.64))
 PALETTE_SLOTS = ("head", "torso", "accent")
@@ -171,8 +175,12 @@ accessory). Each value is six hexadecimal digits without #.
 Name is at most 64 characters and intent at most 360 characters, both single-line.
 Art brief (JSON string): {json.dumps(args.brief, ensure_ascii=False)}
 """
+    schema = MODEL_SCHEMA
+    if args.outfit:
+        schema = model_object({**MODEL_FIELDS, "detail": {"type": "string", "enum": [args.outfit]}})
+        prompt += f'The customer selected the "{args.outfit}" outfit. {SKETCH_OUTFITS[args.outfit]}\n'
     result = decode_recipe(propose(
-        args.provider, args.model, prompt, MODEL_SCHEMA, data, image_type(data),
+        args.provider, args.model, prompt, schema, data, image_type(data),
         base_url=args.base_url,
         compatible_structured_output=args.compatible_structured_output,
         max_output_tokens=args.max_output_tokens,
@@ -180,6 +188,8 @@ Art brief (JSON string): {json.dumps(args.brief, ensure_ascii=False)}
     ))
     if set(result) != set(MODEL_FIELDS):
         raise ValueError("Provider recipe has missing or unknown fields")
+    if args.outfit:
+        result["detail"] = args.outfit
     # The provider sees named values; v1 recipe files retain their ordered arrays.
     for field, keys in (("head_size", HEAD_AXES), ("colors", PALETTE_SLOTS)):
         value = result[field]
@@ -301,6 +311,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--id", help="Output ID, set by the caller rather than the model")
     parser.add_argument("--hero-class", choices=CLASSES)
     parser.add_argument("--brief", default="", help="Optional text describing the design priorities")
+    parser.add_argument("--outfit", choices=tuple(SKETCH_OUTFITS), help="Select the sketch's outfit preset")
     parser.add_argument("--recipe-only", action="store_true", help="Save the recipe without running Blender")
     parser.add_argument("--output", required=True, type=Path, help="A new directory for this job")
     parser.add_argument("--pipeline-dir", type=Path, default=PIPELINE)
@@ -320,8 +331,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.sketch and not all((args.provider, args.model, args.id, args.hero_class)):
         parser.error("--sketch needs --provider, --model, --id and --hero-class")
-    if args.spec and any((args.provider, args.model, args.id, args.hero_class, args.brief, args.base_url,
-                          args.max_output_tokens is not None, args.record_provider_usage)):
+    if args.spec and any((args.provider, args.model, args.id, args.hero_class, args.brief, args.outfit,
+                          args.base_url, args.max_output_tokens is not None, args.record_provider_usage)):
         parser.error("API and design flags require --sketch")
     if args.id and (len(args.id) > 48 or not SLUG.fullmatch(args.id)):
         parser.error("--id must be a lowercase slug of at most 48 characters")
@@ -362,6 +373,8 @@ def main() -> int:
             spec = recipe_from_sketch(args, data, record_receipt=record_receipt)
             provenance.update(source="sketch", provider=args.provider, model=args.model,
                               sketch_sha256=hashlib.sha256(data).hexdigest())
+            if args.outfit:
+                provenance["outfit"] = args.outfit
         write_json(output / "spec.json", spec)
         provenance.update(id=spec["id"], spec_sha256=sha256(output / "spec.json"))
         if not args.recipe_only:

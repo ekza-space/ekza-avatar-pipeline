@@ -8,7 +8,7 @@ import re
 import sqlite3
 from typing import BinaryIO, Callable
 
-from avatar_harness import CLASSES
+from avatar_harness import CLASSES, SKETCH_OUTFITS
 from .pricing import INVOICE_WINDOW
 from .private_files import open_private_file
 from .storage import is_disk_full
@@ -103,7 +103,8 @@ class CheckoutService:
                               "fiat_decimals": offer.rate.fiat_decimals if offer.rate else 2,
                               "minimum_lines": minimum_lines})
         return {"sku": SKU, "classes": list(CLASSES), "max_lines": MAX_BATCH_LINES, "rails": rails,
-                "checkouts_paused": paused, "sketches_available": sketches, "terms": terms,
+                "checkouts_paused": paused, "sketches_available": sketches, "sketch_outfits": list(SKETCH_OUTFITS),
+                "terms": terms,
                 "storage_max_lines": storage_lines, "download_days": self._store.download_days(),
                 "renderer_unavailable": renderer_unavailable, "reconciliation_unavailable": reconciliation_unavailable}
 
