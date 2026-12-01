@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
@@ -10,13 +12,15 @@ import time
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from avatar_harness import CLASSES, MAX_IMAGE_BYTES, image_type, read_limited
 from avatar_service.__main__ import load_config, load_rails, read_config, rpc_urls
 from avatar_service.backup import DATABASE
 from avatar_service.checkout import ARTIFACT_TYPES, SKU, CheckoutService
 from avatar_service.networks import NETWORKS
 from avatar_service.rails import EVM_ADDRESS, canonical_tx_id, reconcile
 from avatar_service.store import Store
-from avatar_service.worker import Worker
+from avatar_service.worker import Worker, durable, renderer_lock
+from providers import PROVIDER_KEYS, provider_configured
 
 from .rehearse_paid_pilot import (
     BUYER, EXAMPLE, OTHER_ACCOUNT, PILOT_RAILS, check_downloads, checkout_api, executable, require,
@@ -26,6 +30,57 @@ from .rehearse_paid_pilot import (
 PLAN = "rehearsal.json"
 CHECKOUT_KEY = "wallet-rehearsal-v1"
 DOWNLOAD_DAYS = 2
+
+
+def save_json(path, value):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            pending.replace(path)
+            durable(path.parent)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def sketch_batch(description):
+    inputs = json.loads(read_limited(description, 16 * 1024).decode("utf-8"))
+    require(isinstance(inputs, list) and len(inputs) == 2, "A sketch plan needs exactly two input lines")
+    batch = []
+    for entry in inputs:
+        require(isinstance(entry, dict) and {"class", "image"} <= entry.keys()
+                and entry.keys() <= {"class", "image", "brief"}, "Each sketch needs a class and an image path")
+        brief = entry.get("brief", "")
+        require(entry["class"] in CLASSES and isinstance(entry["image"], str)
+                and isinstance(brief, str) and len(brief) <= 1500, "Invalid sketch class, image path, or brief")
+        image = read_limited(description.parent / Path(entry["image"]).expanduser(), MAX_IMAGE_BYTES)
+        source = {"sha256": sha256(image).hexdigest(), "media_type": image_type(image)}
+        line = {"class": entry["class"], "author": "Ekza Wallet Rehearsal", "brief": brief}
+        batch.append((line, source, image))
+    return batch
+
+
+def stage_sketches(client, store, plan, plan_path):
+    for line, source in zip(plan["request"]["lines"], plan["sketches"]):
+        with store.transaction() as db:
+            previous = db.execute(
+                "SELECT sha256 FROM uploads WHERE id=? AND owner=? AND expires>?",
+                (line.get("input_id"), plan["buyer"], int(store.clock())),
+            ).fetchone()
+        digest = source["sha256"]
+        if previous is not None and previous["sha256"] == digest:
+            continue
+        image = read_limited(plan_path.parent / "sketches" / digest, MAX_IMAGE_BYTES)
+        require(sha256(image).hexdigest() == digest, "The saved sketch differs from the rehearsal plan")
+        uploaded = client.request("POST", "/v1/uploads", 201, binary=image)
+        require(uploaded["sha256"] == digest and uploaded["media_type"] == source["media_type"],
+                "The signed upload did not return the expected image")
+        line["input_id"] = uploaded["input_id"]
+        save_json(plan_path, plan)
 
 
 def saved_order(client):
@@ -40,7 +95,7 @@ def order_jobs(order):
     return ids
 
 
-def prepare(output, config, network, buyer, evm_recipient):
+def prepare(output, config, network, buyer, evm_recipient, sketch_plan=None):
     profile = NETWORKS[network]
     require(profile.environment == "pilot", "Use a pilot payment network")
     require((evm_recipient is not None) == (profile.kind == "evm"),
@@ -50,30 +105,46 @@ def prepare(output, config, network, buyer, evm_recipient):
                 "Expected a nonzero EVM receiving address")
         evm_recipient = evm_recipient.lower()
 
+    batch = sketch_batch(sketch_plan) if sketch_plan is not None else None
     plan_path = output / PLAN
     if output.exists():
         require(plan_path.is_file(), "Choose a new output directory or resume an existing rehearsal")
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         require((buyer, network, evm_recipient) == (plan["buyer"], plan["request"]["rail"], plan["evm_recipient"]),
                 "Resume with the original network, buyer, and EVM receiving address")
+        if batch is not None:
+            lines = [{key: value for key, value in line.items() if key != "input_id"} for line in plan["request"]["lines"]]
+            require(plan.get("sketches") == [source for _, source, _ in batch]
+                    and lines == [line for line, _, _ in batch], "Resume with the original sketches and briefs")
     else:
-        recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
-        lines = [{"class": "warrior", "author": "Ekza Wallet Rehearsal",
-                  "recipe": {**recipe, "name": f"Testnet Warrior {number}"}} for number in (1, 2)]
+        if batch is None:
+            recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+            lines = [{"class": "warrior", "author": "Ekza Wallet Rehearsal",
+                      "recipe": {**recipe, "name": f"Testnet Warrior {number}"}} for number in (1, 2)]
+        else:
+            lines = [line for line, _, _ in batch]
         plan = {
             "buyer": buyer, "evm_recipient": evm_recipient,
             "request": {"sku": SKU, "rail": network, "lines": lines, "download_days": DOWNLOAD_DAYS},
         }
         output.mkdir(mode=0o700)
-        with plan_path.open("x", encoding="utf-8") as stream:
-            json.dump(plan, stream, indent=2)
-            stream.write("\n")
+        if batch is not None:
+            plan["sketches"] = [source for _, source, _ in batch]
+            snapshots = output / "sketches"
+            snapshots.mkdir(mode=0o700)
+            for _, source, image in batch:
+                snapshot = snapshots / source["sha256"]
+                snapshot.write_bytes(image)
+                durable(snapshot)
+            durable(snapshots)
+        save_json(plan_path, plan)
 
     data = output / "data"
     store = Store(data / DATABASE)
     offers, rails = load_config(config, store)
     service = CheckoutService(store, data, lambda: offers)
-    with checkout_api(service, store.clock, buyer) as client:
+    with renderer_lock(data), checkout_api(service, store.clock, buyer) as client:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
         previous = saved_order(client)
         if previous is None:
             require(network in offers, "The selected rail has no usable pilot offer")
@@ -83,6 +154,8 @@ def prepare(output, config, network, buyer, evm_recipient):
             store.set_download_days(DOWNLOAD_DAYS)
             if evm_recipient is not None:
                 store.import_deposits(network, [evm_recipient])
+            if "sketches" in plan:
+                stage_sketches(client, store, plan, plan_path)
         order = client.request("POST", "/v1/checkouts", 201, data=plan["request"], key=CHECKOUT_KEY)
         order_jobs(order)
         if previous is None:
@@ -134,7 +207,20 @@ def settlement(store, order):
     return receipt
 
 
-def complete(output, config, blender, runtime_validator, tx_id, wait_seconds):
+def sketch_receipt(store, job_id, source):
+    usage = store.inference_usage(job=job_id)
+    require(len(usage["dispatches"]) == 1, f"{job_id}: expected exactly one sketch inference dispatch")
+    dispatch = usage["dispatches"][0]
+    receipt = dispatch["receipt"]
+    require(receipt is not None and 200 <= receipt["http_status"] < 300, f"{job_id}: missing successful provider receipt")
+    return {
+        "sketch_sha256": source["sha256"], "provider": dispatch["provider"], "model": dispatch["model"],
+        "response_model": receipt["response_model"], "usage": receipt["usage"],
+    }
+
+
+def complete(output, config, blender, runtime_validator, tx_id, wait_seconds, *,
+             provider=None, model=None, compatible_url=None, compatible_structured_output=False):
     plan = json.loads((output / PLAN).read_text(encoding="utf-8"))
     network, buyer = plan["request"]["rail"], plan["buyer"]
     require(network in PILOT_RAILS, "Use a pilot payment network")
@@ -180,10 +266,16 @@ def complete(output, config, blender, runtime_validator, tx_id, wait_seconds):
                 and replayed["checkout_id"] == order["checkout_id"] and order_jobs(replayed) == ids
                 and order_jobs(client.request("GET", path)) == ids, "Payment or checkout replay changed the settlement")
 
-        worker = Worker(store, data, blender=blender, runtime_validator=runtime_validator)
-        for job in order["jobs"]:
-            if job["state"] == "queued":
-                require(worker.run_once(), "The worker did not claim a paid job")
+        sketches = plan.get("sketches")
+        queued = [job for job in order["jobs"] if job["state"] == "queued"]
+        if sketches and queued:
+            require(provider_configured(provider, model, compatible_url),
+                    "Set a vision provider and model before rendering the paid sketch jobs")
+        worker = Worker(store, data, blender=blender, runtime_validator=runtime_validator, provider=provider,
+                        model=model, compatible_url=compatible_url,
+                        compatible_structured_output=compatible_structured_output)
+        for _ in queued:
+            require(worker.run_once(), "The worker did not claim a paid job")
         deliveries = {}
         other = OTHER_ACCOUNT if buyer != OTHER_ACCOUNT else BUYER
         for job_id in ids:
@@ -199,15 +291,11 @@ def complete(output, config, blender, runtime_validator, tx_id, wait_seconds):
               "loopback_rpc_configured": any(urlsplit(url).scheme == "http" for url in rpc_urls(row)),
               "checkout_id": order["checkout_id"], "settlement": receipt, "duplicate_proof_safe": True,
               "paid_jobs": len(ids), "private_native_vrm_deliveries": deliveries}
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output, delete=False) as stream:
-        report = Path(stream.name)
-        try:
-            json.dump(result, stream, indent=2)
-            stream.write("\n")
-            stream.close()
-            report.replace(output / "report.json")
-        finally:
-            report.unlink(missing_ok=True)
+    if sketches:
+        result["sketch_generation"] = {
+            job_id: sketch_receipt(store, job_id, source) for job_id, source in zip(ids, sketches)
+        }
+    save_json(output / "report.json", result)
     return result
 
 
@@ -220,19 +308,27 @@ def main():
     create.add_argument("--network", choices=PILOT_RAILS, required=True)
     create.add_argument("--buyer", type=UUID, default=UUID(BUYER), help="Disposable Studio account UUID")
     create.add_argument("--evm-recipient", help="Public address controlled by the testnet operator")
+    create.add_argument("--sketch-plan", type=Path, help="JSON array describing two sketch inputs")
     verify = commands.add_parser("complete", help="Reconcile testnet payment and verify both private deliveries")
     verify.add_argument("--tx-id", help="Sepolia or BSC Testnet wallet transaction hash")
     verify.add_argument("--wait-seconds", type=int, default=1800, help="Settlement wait; zero checks once")
     verify.add_argument("--blender", type=executable, required=True)
     verify.add_argument("--runtime-validator", type=executable, required=True, help="OMOBA validate-runtime-vrm")
+    verify.add_argument("--provider", choices=PROVIDER_KEYS, help="Vision provider for sketch jobs")
+    verify.add_argument("--model", help="Vision model for sketch jobs")
+    verify.add_argument("--compatible-url")
+    verify.add_argument("--compatible-structured-output", action="store_true")
     args = parser.parse_args()
     output, config = args.output.expanduser().resolve(), args.config.expanduser().resolve()
     try:
         if args.command == "prepare":
-            result = prepare(output, config, args.network, str(args.buyer), args.evm_recipient)
+            result = prepare(output, config, args.network, str(args.buyer), args.evm_recipient,
+                             args.sketch_plan.expanduser().resolve() if args.sketch_plan is not None else None)
         else:
             require(args.wait_seconds >= 0, "The wait duration cannot be negative")
-            result = complete(output, config, args.blender, args.runtime_validator, args.tx_id, args.wait_seconds)
+            result = complete(output, config, args.blender, args.runtime_validator, args.tx_id, args.wait_seconds,
+                              provider=args.provider, model=args.model, compatible_url=args.compatible_url,
+                              compatible_structured_output=args.compatible_structured_output)
         print(json.dumps(result, indent=2))
         return 2 if result.get("completed") is False else 0
     except (OSError, KeyError, ValueError, RuntimeError) as error:

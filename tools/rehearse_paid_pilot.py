@@ -158,8 +158,9 @@ class SignedClient:
         self.origin, self.clock, self.key, self.buyer = origin, clock, key, buyer
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
-    def request(self, method: str, path: str, status=200, *, data=None, key=None, owner=None, raw=False):
-        payload = json.dumps(data).encode() if data is not None else b""
+    def request(self, method: str, path: str, status=200, *, data=None, binary=None, key=None, owner=None, raw=False):
+        require(data is None or binary is None, "Supply either JSON or binary request data")
+        payload = binary if binary is not None else (json.dumps(data).encode() if data is not None else b"")
         stamp = int(self.clock())
         token_header = {"alg": "HS256", "typ": TOKEN_TYPE, "kid": "rehearsal"}
         claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": owner or self.buyer, "iat": stamp, "exp": stamp + 30,
@@ -171,6 +172,8 @@ class SignedClient:
             headers["Idempotency-Key"] = key
         if data is not None:
             headers["Content-Type"] = "application/json"
+        if binary is not None:
+            headers["Content-Type"] = "application/octet-stream"
         request = Request(self.origin + path, method=method, data=payload or None, headers=headers)
         try:
             response = self.opener.open(request, timeout=10)

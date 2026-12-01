@@ -137,7 +137,7 @@ For a local Studio import rehearsal, pass `--buyer <studio-account-uuid>` for an
 
 ## Rehearse a paid order with a testnet wallet
 
-Run this for each of `ethereum-sepolia`, `bsc-testnet`, and `solana-devnet`, with a fresh output directory per network. Use configured testnet RPCs that provide finalized history, a current test offer, and public receiving addresses controlled by the test operator. The buyer needs testnet funds and gas. The rehearsal exchanges signed requests with its own loopback FastAPI instance and uses the normal payment adapters and worker. The two characters use saved recipes, so no inference key is needed.
+Run this for each of `ethereum-sepolia`, `bsc-testnet`, and `solana-devnet`, with a fresh output directory per network. Use configured testnet RPCs that provide finalized history, a current test offer, and public receiving addresses controlled by the test operator. The buyer needs testnet funds and gas. The rehearsal exchanges signed requests with its own loopback FastAPI instance and uses the normal payment adapters and worker. The default rehearsal uses two saved recipes.
 
 ```sh
 python -m tools.rehearse_testnet_order \
@@ -157,6 +157,29 @@ python -m tools.rehearse_testnet_order \
 ```
 
 For Solana, omit `--tx-id` to exercise automatic reference discovery. The command returns 2 while settlement is pending or the invoice needs payment review. Run `complete` again with the same output directory to resume polling or verify completed deliveries. `--wait-seconds 0` performs one reconciliation pass. A completed report contains exactly one settlement, both original job IDs, and the download digests for two independently generated, native-validated VRM bundles. It also checks payment and checkout replay and verifies another account cannot download either VRM. Keep the private output for review. If any loopback RPC was configured, use its report only as rehearsal evidence for the software path.
+
+### Rehearse two sketches using a vision model
+
+Pass `--sketch-plan /path/to/sketches.json` with `prepare`. The file contains two entries. Image paths can be absolute or relative to the plan file.
+
+```json
+[
+  {"class": "warrior", "image": "warrior-turnaround.png", "brief": "Keep the crimson hood and cloak."},
+  {"class": "frostguard", "image": "frostguard-turnaround.png", "brief": "Keep the pale shoulder plates."}
+]
+```
+
+The rehearsal snapshots both images inside its private output directory and uploads them through signed FastAPI requests. Repeating `prepare` resumes the same inputs. The worker calls the vision provider after settlement. For an installed Ollama model, add the following options to the regular `complete` command.
+
+```sh
+python -m tools.rehearse_testnet_order \
+  --output /tmp/avatar-devnet-sketches-01 --config /path/to/test-rails.json \
+  complete --blender /path/to/Blender --runtime-validator /path/to/validate-runtime-vrm \
+  --provider compatible --model gemma3:12b \
+  --compatible-url http://127.0.0.1:11434/v1 --compatible-structured-output
+```
+
+For an EVM invoice also supply its transaction hash. After a successful run, `report.json` binds each sketch SHA-256 and provider receipt summary to its delivered and independently validated VRM.
 
 ## Review and reconcile refunds
 
