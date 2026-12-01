@@ -310,7 +310,7 @@ The service accounts for already accepted sketches before issuing a new sketch i
 
 ```bash
 python -m avatar_service --data runs/pilot controls usage --date 2026-12-01
-python -m avatar_service --data runs/pilot controls usage --job "$JOB_ID"
+python -m avatar_service --data runs/pilot controls usage --job "$JOB_ID" --prices prices.json
 python -m avatar_service --data runs/pilot controls recover-receipts --job "$JOB_ID"
 ```
 
@@ -319,6 +319,41 @@ The UTC report groups dispatches by their reservation date. Each row includes th
 Reported token counts support reconciliation against the provider's billing records and rates. The report keeps successful replies without usable usage, HTTP errors, and interrupted requests visible alongside metered dispatches. Its token totals sum only metered dispatches. Reservations continue to govern the day's inference budget, including calls where usage remains unknown.
 
 The recipe subprocess writes a private receipt before parsing the proposed recipe. A worker restart imports receipts left by interrupted attempts. Use `recover-receipts` between renders to recheck earlier attempts on disk without calling the provider. The backup includes unresolved receipt files and the SQLite ledger. Provider credentials, sketches, prompts, and response text stay outside the receipt and usage report.
+
+### Estimate inference spend in USD
+
+Pass `--prices` to the job or UTC-day report to add per-dispatch and aggregate estimates. The rate card matches the provider, model ID returned in the response, and service tier exactly. Use `null` for a provider that omits the tier only when its applicable rates are known. Archive the file used for each date range. Reports include its SHA-256.
+
+The following example covers OpenAI Standard GPT-6.1 Terra requests up to 272,000 input tokens. Verify the rates and the exact model and tier returned for your account before use. [GPT-6.1 Terra rates](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
+
+```json
+[
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-terra",
+    "service_tier": "default",
+    "max_input_tokens": 272000,
+    "usd_per_million": {
+      "input": "1",
+      "cached_input": "0.05",
+      "output": "5",
+      "cache_write_30m": "1.25",
+      "cache_write_12h": "2.50"
+    }
+  }
+]
+```
+
+Quote rates as decimal strings. `cache_write_5m` and `cache_write_1h` are also supported for Claude. Use a generic `cache_write` rate when it applies to all writes left after the explicitly priced categories have been counted. The estimate treats omitted optional cache counters as zero and prices reasoning tokens within the output total. Configure only rates whose applicable dimensions are available in your provider's receipts. When a dispatch has missing usage, an unknown model or tier, an unsupported input length, or cache writes without a matching rate, its estimate is `null`. In that case `known_usd` remains a subtotal and `total_usd` is `null`.
+
+For a standalone build, add `--record-provider-usage` to the sketch command and pass the resulting private receipt to the same calculator.
+
+```bash
+python -m avatar_service.inference_cost --provider openai \
+  --receipt runs/crimson-warden/provider-receipt.json --prices prices.json
+```
+
+These estimates cover token inference. Use provider billing records for reconciliation. Rendering, storage, treasury costs, taxes and discounts are tracked separately for the delivered avatar.
 
 ## Manage data-volume capacity
 

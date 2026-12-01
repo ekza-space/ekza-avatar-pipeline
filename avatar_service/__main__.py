@@ -16,6 +16,7 @@ import time
 
 from .backup import DATABASE, create_backup, restore_backup, verify_backup
 from .economics import paid_economics
+from .inference_cost import add_costs
 from .inference_receipts import recover_receipts
 from .market_rates import CURRENCY, FEED, CoinGeckoRates, RatesUnavailable
 from .networks import ENVIRONMENTS, NETWORKS, PROBE_INTERVAL, endpoint_key
@@ -66,6 +67,7 @@ def arguments():
     storage = control_actions.add_parser("storage", help="Inspect or change data-volume reservations")
     storage.add_argument("--minimum-free-mib", type=int, help="Free-space floor to preserve")
     storage.add_argument("--per-job-mib", type=int, help="Estimated workspace per queued character")
+    usage.add_argument("--prices", type=Path, help="USD inference rate card for measured usage")
     selector = usage.add_mutually_exclusive_group()
     selector.add_argument("--date", type=date.fromisoformat, help="UTC date in YYYY-MM-DD format")
     selector.add_argument("--job", help="Show a single job instead of a UTC day")
@@ -463,7 +465,8 @@ def run(args):
             return store.delivery_status()
         if args.control_action == "usage":
             day = None if args.date is None else (args.date - date(1970, 1, 1)).days
-            return store.inference_usage(utc_day=day, job=args.job)
+            report = store.inference_usage(utc_day=day, job=args.job)
+            return report if args.prices is None else add_costs(report, args.prices)
         if args.control_action == "recover-receipts":
             with renderer_lock(data):
                 return recover_receipts(store, data, job=args.job)

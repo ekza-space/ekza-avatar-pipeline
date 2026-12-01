@@ -28,6 +28,16 @@ TOKEN_FIELDS = (
     "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_write_input_tokens",
     "cache_write_5m_input_tokens", "cache_write_1h_input_tokens", "reasoning_output_tokens",
 )
+CACHE_WRITE_TOKEN_FIELDS = {
+    "cache_write_5m": "cache_write_5m_input_tokens",
+    "cache_write_1h": "cache_write_1h_input_tokens",
+    "cache_write_30m": "cache_write_30m_input_tokens",
+    "cache_write_12h": "cache_write_12h_input_tokens",
+}
+OPENAI_CACHE_WRITE_DETAILS = {
+    CACHE_WRITE_TOKEN_FIELDS["cache_write_30m"]: "ttl_30m_tokens",
+    CACHE_WRITE_TOKEN_FIELDS["cache_write_12h"]: "ttl_12h_tokens",
+}
 
 
 class ProviderError(RuntimeError):
@@ -180,12 +190,15 @@ def _usage(provider: str, body: dict) -> dict | None:
         return None
 
     write_5m = write_1h = None
+    write_details = {}
     if provider == "anthropic":
-        cached = _tokens(usage.get("cache_read_input_tokens"))
-        written = _tokens(usage.get("cache_creation_input_tokens"))
+        raw_cache = (usage.get("cache_read_input_tokens"), usage.get("cache_creation_input_tokens"))
         details = _object(usage.get("cache_creation"))
-        write_5m = _tokens(details.get("ephemeral_5m_input_tokens"))
-        write_1h = _tokens(details.get("ephemeral_1h_input_tokens"))
+        raw_ttl = (details.get("ephemeral_5m_input_tokens"), details.get("ephemeral_1h_input_tokens"))
+        if any(value is not None and _tokens(value) is None for value in (*raw_cache, *raw_ttl)):
+            return None
+        cached, written = raw_cache
+        write_5m, write_1h = raw_ttl
         input_tokens += (cached or 0) + (written or 0)
         if _tokens(input_tokens) is None:
             return None
@@ -193,14 +206,24 @@ def _usage(provider: str, body: dict) -> dict | None:
     else:
         details_key = "input_tokens_details" if provider == "openai" else "prompt_tokens_details"
         details = _object(usage.get(details_key))
-        cached = _tokens(details.get("cached_tokens"))
-        written = _tokens(details.get("cache_write_tokens"))
+        cached, written = details.get("cached_tokens"), details.get("cache_write_tokens")
+        if any(value is not None and _tokens(value) is None for value in (cached, written)):
+            return None
+        if provider == "openai":
+            ttl = _object(details.get("cache_write_tokens_details"))
+            for field, key in OPENAI_CACHE_WRITE_DETAILS.items():
+                if key in ttl:
+                    count = _tokens(ttl[key])
+                    if count is None and ttl[key] is not None:
+                        return None
+                    write_details[field] = count
         reasoning = _tokens(output_details.get("reasoning_tokens"))
 
     if (cached or 0) + (written or 0) > input_tokens:
-        cached = written = None
-    if written is None or (write_5m or 0) + (write_1h or 0) > written:
-        write_5m = write_1h = None
+        return None
+    write_total = (write_5m or 0) + (write_1h or 0) + sum(count or 0 for count in write_details.values())
+    if write_total > (written or 0):
+        return None
     if reasoning is not None and reasoning > output_tokens:
         reasoning = None
     return {
@@ -211,6 +234,7 @@ def _usage(provider: str, body: dict) -> dict | None:
         "cache_write_5m_input_tokens": write_5m,
         "cache_write_1h_input_tokens": write_1h,
         "reasoning_output_tokens": reasoning,
+        **write_details,
     }
 
 
@@ -239,14 +263,17 @@ def validate_provider_receipt(receipt: dict) -> dict:
         raise ValueError("Invalid provider receipt")
     usage = receipt["usage"]
     if usage is not None and (
-        not isinstance(usage, dict) or set(usage) != set(TOKEN_FIELDS)
+        not isinstance(usage, dict) or not set(TOKEN_FIELDS) <= usage.keys() <= set(TOKEN_FIELDS) | OPENAI_CACHE_WRITE_DETAILS.keys()
         or any(_tokens(usage[key]) is None for key in ("input_tokens", "output_tokens"))
         or any(value is not None and _tokens(value) is None for value in usage.values())
     ):
         raise ValueError("Invalid provider token totals")
     if usage is not None:
-        cache_read, cache_write, write_5m, write_1h, reasoning = (usage[key] or 0 for key in TOKEN_FIELDS[2:])
-        if (cache_read + cache_write > usage["input_tokens"] or write_5m + write_1h > cache_write
+        cache_read = usage["cache_read_input_tokens"] or 0
+        cache_write = usage["cache_write_input_tokens"] or 0
+        write_total = sum(usage.get(field) or 0 for field in CACHE_WRITE_TOKEN_FIELDS.values())
+        reasoning = usage["reasoning_output_tokens"] or 0
+        if (cache_read + cache_write > usage["input_tokens"] or write_total > cache_write
                 or reasoning > usage["output_tokens"]):
             raise ValueError("Provider token breakdown exceeds its totals")
     return receipt

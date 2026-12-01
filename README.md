@@ -36,6 +36,8 @@ python3 avatar_harness.py \
 
 Choose `--outfit plate` for rigid armor or `--outfit cape` for a cloak. This choice fixes the recipe's detail profile while the model reads colors and proportions from the sketch. Use `--recipe-only` to save the validated JSON for review. Edit it and pass it to `--spec` to rebuild without another API call. Blender receives validated recipe data. Set author and usage metadata with `--author`, `--avatar-permission`, `--commercial-usage`, and `--allow-redistribution`.
 
+Add `--record-provider-usage` to save a private token receipt. The [inference cost report](docs/local-paid-pilot.md#estimate-inference-spend-in-usd) estimates USD for a standalone build or paid order using observed token counts and an operator rate card.
+
 ## Game integration
 
 - **VRM 1.0 games.** Import `<id>.vrm` and retarget the rig to the game's animation library. An engine may also specify its own material profile, size limits, or required blend shapes.
