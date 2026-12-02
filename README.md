@@ -54,7 +54,7 @@ For an Ollama model that supports vision and structured outputs, use `--provider
 
 Geometry parts use simple closed panel outlines or horizontal lofts. Attachment controls whether a part follows the head, blends over the torso, or belongs to an independent right-hand prop. Handheld parts export as `<id>-handheld.glb` with a grip hint. The game must select and bind the prop. A single reference can still leave depth or occluded geometry ambiguous, and exact cloth reconstruction and animation quality need visual review.
 
-With `--record-provider-usage`, `inference-usage.json` totals reported tokens across the draft and revision. The paid sketch queue continues to use its single-request workflow.
+With `--record-provider-usage`, `inference-usage.json` totals reported tokens across the draft and revision. Use `python -m avatar_service.inference_cost --job-dir runs/new-mage --provider openai --prices prices.json` to estimate charges from both receipts. The paid sketch queue continues to use its single-request workflow.
 
 ## Game integration
 

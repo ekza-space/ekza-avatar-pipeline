@@ -103,15 +103,33 @@ def add_costs(report: dict, price_file: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--receipt", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--receipt", type=Path)
+    source.add_argument("--job-dir", type=Path, help="Geometry build with draft and revision receipts")
     parser.add_argument("--provider", choices=("openai", "anthropic", "compatible"), required=True)
     parser.add_argument("--prices", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.job_dir:
+            counters = json.loads((args.job_dir / "inference-usage.json").read_bytes())
+            count = counters["provider_calls"]
+            if type(count) is not int or count not in (1, 2):
+                raise ValueError("Invalid geometry provider call count")
+            stages = ("draft", "revision")[:count]
+            dispatches = []
+            for stage in stages:
+                path = args.job_dir / stage / "provider-receipt.json"
+                receipt = validate_provider_receipt(json.loads(path.read_bytes())) if path.is_file() else None
+                dispatches.append({"pass": stage, "provider": args.provider, "receipt": receipt})
+            report = add_costs({"dispatches": dispatches}, args.prices)
+            for dispatch in dispatches:
+                dispatch.pop("receipt")
+            print(json.dumps(report, indent=2))
+            return
         receipt = validate_provider_receipt(json.loads(args.receipt.read_bytes()))
         revision, prices = load_prices(args.prices)
         status, amount = estimate(args.provider, receipt, prices)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"Inference cost: {error}\n")
     print(json.dumps({"price_sha256": revision, **cost_result(status, amount)}, indent=2))
 
