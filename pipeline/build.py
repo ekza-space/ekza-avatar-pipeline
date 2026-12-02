@@ -144,6 +144,7 @@ class Character:
         self.width=style["width"]
         self.primary,self.color,self.accent=[material(name,value) for name,value in
             zip(("Head enamel","Main enamel","Accent enamel"),style["colors"])]
+        self.boot_material = material("Boot leather", style["boots"]) if "boots" in style else None
         self.ink=material("Graphite","292837",.80)
         self.ink_face=material("Face charcoal",INK,.67)
         self.paper=material("Ivory highlight",PAPER)
@@ -477,7 +478,7 @@ class Character:
              (.128,-.009,.49,.072),(.116,.004,.653,.079),(.107,.017,.873,.090),(.104,.021,.965,.083))],
             self.ink,[weight("shin")]*3+[{key("thigh"):.51,key("shin"):.49},
                 weight("thigh"),weight("thigh"),weight("thigh")],12)
-        boot_color=self.accent if detail=="plate" else self.color
+        boot_color = self.boot_material or (self.accent if detail=="plate" else self.color)
         for arch,mat,rows in (("outsole",self.ink,((.010,.105,.151),(.017,.126,.167),(.051,.129,.168),(.064,.106,.156))),
                               ("upper",boot_color,((.052,.118,.161),(.080,.121,.166),(.131,.103,.152),(.185,.081,.101),(.201,.056,.066)))):
             self.loft(f'Boot · {arch} {suffix}',[
@@ -602,7 +603,7 @@ def aim(obj,point):
     obj.rotation_euler=(Vector(point)-obj.location).to_track_quat("-Z","Y").to_euler()
 
 
-def relaxed_pose(char):
+def relaxed_pose(char, handheld=False):
     scene=char.scene
     arm=char.arm
     for pose in arm.pose.bones:
@@ -630,6 +631,15 @@ def relaxed_pose(char):
     scene.timeline_markers.new("VRM bind",frame=1)
     scene.timeline_markers.new("Turnaround",frame=30)
     scene.frame_set(30)
+    if handheld:
+        set_direction("upper_arm.R", (-.39, -.18, -.90))
+        set_direction("forearm.R", (-.34, -.91, .15))
+        set_direction("hand.R", (-.30, -.94, .12))
+        for pose in arm.pose.bones:
+            pose.keyframe_insert(data_path="rotation_quaternion", frame=60, group=pose.name)
+        scene.frame_end = 60
+        scene.timeline_markers.new("Handheld presentation", frame=60)
+        scene.frame_set(60)
 
 
 def studio(char, samples):
@@ -704,23 +714,44 @@ def bake_portrait(char, camera):
         return path.read_bytes()
 
 
-def bake_turnaround(char, camera, out, pixels):
-    graph=bpy.context.evaluated_depsgraph_get()
+def bake_turnaround(char, camera, out, pixels, props=()):
     presentation=collection("Scratch · four frozen mesh views",char.scene)
-    baked=[]
-    for source in char.skin:
-        evaluated=source.evaluated_get(graph)
-        baked.append((bpy.data.meshes.new_from_object(evaluated),evaluated.matrix_world.copy()))
+
+    def snapshot(sources):
+        graph = bpy.context.evaluated_depsgraph_get()
+        result = []
+        for source in sources:
+            evaluated = source.evaluated_get(graph)
+            result.append((bpy.data.meshes.new_from_object(evaluated), evaluated.matrix_world.copy()))
+        return result
+
+    char.scene.frame_set(30)
+    baked = snapshot(char.skin)
+    if props:
+        char.scene.frame_set(60)
+    equipped = snapshot([*char.skin, *props]) if props else baked
+    for source in [*char.skin, *props]:
         source.hide_render=True
-    for shift,angle in zip((-2.20,-.733,.733,2.20),(0,-90,180,-45)):
+    half_width, highest = 2.77, 0
+    for index, (shift,angle) in enumerate(zip((-2.20,-.733,.733,2.20),(0,-90,180,-45))):
         transform=Matrix.Translation((shift,0,0)) @ Matrix.Rotation(radians(angle),4,"Z")
-        for model,rest in baked:
+        for model, rest in equipped if index == 3 else baked:
             obj=bpy.data.objects.new("Frozen camera view",model)
             presentation.objects.link(obj)
             obj.matrix_world=transform@rest
+            if char.style.get("recipe_version") == 2:
+                for vertex in model.vertices:
+                    point = obj.matrix_world @ vertex.co
+                    half_width = max(half_width, abs(point.x) + .10)
+                    highest = max(highest, point.z)
     camera.location=(0,-7.0,1.56)
     aim(camera,(0,0,.93))
     camera.data.ortho_scale=5.54
+    if char.style.get("recipe_version") == 2:
+        target = highest * .47
+        camera.location.z = target + .40
+        aim(camera, (0, 0, target))
+        camera.data.ortho_scale = max(half_width*2, highest*2.35)
     char.scene.render.resolution_x=pixels
     char.scene.render.resolution_y=pixels//2
     char.scene.render.filepath=str(out)
@@ -729,16 +760,36 @@ def bake_turnaround(char, camera, out, pixels):
 
 def build(style,template,pixels,samples,render):
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    custom = style.get("recipe_version") == 2
+    if custom:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from geometry import build_geometry, export_and_pose_prop
+        style = {**style, "head_size": (.75, .59, .52), "tilt": 0, "body": "column", "detail": "none",
+                 "colors": (style["clothing"], style["clothing"], style["clothing"])}
     char=Character(style,template)
     char.scene.name=style["name"]
     char.scene.unit_settings.system="METRIC"
-    char.head()
-    char.lower_body()
-    char.compact_proportions()
+    props = []
+    if custom:
+        char.loft("Head · base mesh", [
+            ((0, -.006, 1.44), .046, .047),
+            ((0, -.012, 1.49), .081, .073),
+            ((0, -.013, 1.58), .109, .092),
+            ((0, .006, 1.69), .104, .089),
+            ((0, .012, 1.74), .066, .065),
+        ], char.ink_face, "head", 12)
+        props = build_geometry(char, style, mesh, material, collection)
+        char.lower_body()
+    else:
+        char.head()
+        char.lower_body()
+        char.compact_proportions()
     out=ROOT/style["id"]
     out.mkdir(exist_ok=True)
     skin_doc,skin_bin=export_skin(char)
-    relaxed_pose(char)
+    relaxed_pose(char, handheld=bool(props))
+    if props:
+        export_and_pose_prop(char, props, out, select, write_glb)
     cam=studio(char,samples)
     select([],None)
     for screen in bpy.data.screens:
@@ -753,10 +804,14 @@ def build(style,template,pixels,samples,render):
                 view.region_3d.view_perspective="ORTHO"
     bpy.context.preferences.filepaths.save_version=0
     bpy.ops.wm.save_as_mainfile(filepath=str(out/(style["id"]+".blend")),compress=True)
+    for prop in props:
+        prop.hide_render = True
     portrait=bake_portrait(char,cam) if render else None
+    for prop in props:
+        prop.hide_render = False
     write_skin_exports(out,style["id"],skin_doc,skin_bin,portrait)
     if render:
-        bake_turnaround(char,cam,out/(style["id"]+"-turnaround.png"),pixels)
+        bake_turnaround(char,cam,out/(style["id"]+"-turnaround.png"),pixels,props)
     print(f"PACKED {style['id']} · {len(char.humanoid)} humanoid mappings",flush=True)
 
 

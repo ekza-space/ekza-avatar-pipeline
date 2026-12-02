@@ -122,7 +122,7 @@ def provider_configured(provider: str | None, model: str | None, base_url: str |
 
 def _post_json(
     url: str, headers: dict, payload: dict, name: str, *, loopback: bool = False,
-    metadata: _ResponseMetadata | None = None,
+    metadata: _ResponseMetadata | None = None, timeout: int = REQUEST_TIMEOUT,
 ) -> dict:
     # A proxy from the environment must not export a request intended for a local model.
     handlers = [_NoRedirect()]
@@ -136,8 +136,8 @@ def _post_json(
             headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
             method="POST",
         )
-        deadline = monotonic() + REQUEST_TIMEOUT
-        with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+        deadline = monotonic() + timeout
+        with opener.open(request, timeout=timeout) as response:
             if metadata is not None:
                 metadata.capture(response.status, response.headers)
             raw = bytearray()
@@ -323,19 +323,25 @@ def propose(
     compatible_structured_output: bool = False,
     max_output_tokens: int | None = None,
     record_receipt: Callable[[dict], None] | None = None,
+    additional_images: tuple[tuple[bytes, str], ...] = (),
+    timeout: int | None = None,
+    compatible_no_thinking: bool = False,
 ) -> str:
     """Return provider text for a vision request. The caller validates the recipe."""
     if not model.strip():
         raise ProviderError("Select a vision model.")
     if compatible_structured_output and provider not in ("compatible", "openai-compatible"):
         raise ProviderError("JSON Schema output can be enabled only for a compatible endpoint.")
-    if not image_bytes or media_type not in IMAGE_TYPES:
+    images = ((image_bytes, media_type), *additional_images)
+    if len(images) > 2 or any(not raw or mime not in IMAGE_TYPES for raw, mime in images):
         raise ProviderError("The provider requires a PNG, JPEG, WebP, or GIF sketch.")
 
-    image = base64.b64encode(image_bytes).decode("ascii")
-    image_url = f"data:{media_type};base64,{image}"
+    encoded = [(base64.b64encode(raw).decode("ascii"), mime) for raw, mime in images]
+    image_urls = [f"data:{mime};base64,{data}" for data, mime in encoded]
 
     def request(url, headers, payload, name, **options):
+        if timeout is not None:
+            options["timeout"] = timeout
         if record_receipt is None:
             return _post_json(url, headers, payload, name, **options)
         metadata = _ResponseMetadata()
@@ -361,7 +367,7 @@ def propose(
                         "role": "user",
                         "content": [
                             {"type": "input_text", "text": prompt},
-                            {"type": "input_image", "image_url": image_url, "detail": "auto"},
+                            *({"type": "input_image", "image_url": url, "detail": "auto"} for url in image_urls),
                         ],
                     }
                 ],
@@ -398,14 +404,14 @@ def propose(
                         {
                             "role": "user",
                             "content": [
-                                {
+                                *({
                                     "type": "image",
                                     "source": {
                                         "type": "base64",
-                                        "media_type": media_type,
-                                        "data": image,
+                                        "media_type": mime,
+                                        "data": data,
                                     },
-                                },
+                                } for data, mime in encoded),
                                 {"type": "text", "text": instruction},
                             ],
                         }
@@ -430,6 +436,7 @@ def propose(
                 headers,
                 {
                     "model": model,
+                    **({"reasoning_effort": "none"} if compatible_no_thinking else {}),
                     **({"max_tokens": max_output_tokens} if max_output_tokens is not None else {}),
                     **response_format,
                     "messages": [
@@ -437,7 +444,7 @@ def propose(
                             "role": "user",
                             "content": [
                                 {"type": "text", "text": instruction},
-                                {"type": "image_url", "image_url": {"url": image_url}},
+                                *({"type": "image_url", "image_url": {"url": url}} for url in image_urls),
                             ],
                         }
                     ],

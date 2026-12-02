@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 
+from geometry_recipe import DRAFT_SCHEMA, GEOMETRY_GUIDE, REVISION_SCHEMA, apply_revision, validate_draft
 from omoba import omoba_import, stage_omoba
 from providers import PROVIDER_RECEIPT, propose, validate_provider_receipt
 
@@ -75,6 +76,7 @@ SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 HEX = re.compile(r"[0-9A-Fa-f]{6}")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_RECIPE_BYTES = 32 * 1024
+MAX_RECIPE_FILE_BYTES = 128 * 1024
 
 
 def read_limited(path: Path, limit: int) -> bytes:
@@ -117,6 +119,14 @@ def bounded(value: object, low: float, high: float) -> bool:
 
 
 def validate_recipe(spec: dict) -> dict:
+    if type(spec.get("version")) is int and spec["version"] == 2:
+        slug = spec.get("id")
+        if not isinstance(slug, str) or len(slug) > 48 or not SLUG.fullmatch(slug):
+            raise ValueError("Recipe id must be a lowercase slug of at most 48 characters")
+        if spec.get("class") not in CLASSES:
+            raise ValueError("Recipe must use a known OMOBA class")
+        draft = validate_draft({key: value for key, value in spec.items() if key not in ("version", "id", "class")})
+        return {"version": 2, "id": slug, "class": spec["class"], **draft}
     if set(spec) != {*MODEL_FIELDS, "version", "id", "class"}:
         raise ValueError("Recipe has missing or unknown fields")
     if type(spec["version"]) is not int or spec["version"] != 1:
@@ -266,10 +276,16 @@ def build(args: argparse.Namespace, spec: dict, output: Path) -> dict:
               "allowRedistribution": args.allow_redistribution, "commercialUsage": args.commercial_usage}
     entry["rights"] = rights
     slug = spec["id"]
-    write_json(output / "roster.json", {"collection": "Avatar Harness", "title": spec["name"], "avatars": [entry]})
     staged_builder = output / "pipeline" / "build.py"
     staged_builder.parent.mkdir()
     shutil.copyfile(builder, staged_builder)
+    geometry_metadata = {}
+    if spec["version"] == 2:
+        entry["recipe_version"] = 2
+        geometry = staged_builder.with_name("geometry.py")
+        shutil.copyfile(pipeline / geometry.name, geometry)
+        geometry_metadata["geometry_builder_sha256"] = sha256(geometry)
+    write_json(output / "roster.json", {"collection": "Avatar Harness", "title": spec["name"], "avatars": [entry]})
     run_stage([
         str(Path(blender).resolve()), "-b", "--factory-startup", "--disable-autoexec",
         "--threads", str(args.threads), "--python-exit-code", "1", "--python", str(staged_builder),
@@ -285,7 +301,11 @@ def build(args: argparse.Namespace, spec: dict, output: Path) -> dict:
         raise RuntimeError(f"Asset validation did not pass. See {report}")
     files = [output / slug / f"{slug}{suffix}"
              for suffix in (".blend", ".vrm", "-omoba.glb", "-turnaround.png")]
+    prop = output / slug / f"{slug}-handheld.glb"
+    if prop.is_file():
+        files.append(prop)
     return {
+        **geometry_metadata,
         "rights": rights,
         "builder_sha256": sha256(staged_builder),
         "rig_sha256": sha256(rig),
@@ -296,16 +316,113 @@ def build(args: argparse.Namespace, spec: dict, output: Path) -> dict:
     }
 
 
+def geometry_from_sketch(args, data, output):
+    """Build one draft, then let the model inspect the actual Blender preview."""
+    stage = output / "draft"
+    stage.mkdir(mode=0o700)
+    media = image_type(data)
+    call_options = {
+        "base_url": args.base_url, "compatible_structured_output": args.compatible_structured_output,
+        "max_output_tokens": args.max_output_tokens or 4096, "timeout": 480,
+        "compatible_no_thinking": args.compatible_no_thinking,
+    }
+    receipts = []
+
+    def record(directory, receipt):
+        write_provider_receipt(directory, receipt)
+        receipts.append(receipt)
+
+    def propose_pass(directory, prompt, schema, images=()):
+        receipt = partial(record, directory) if args.record_provider_usage else None
+        proposed = decode_recipe(propose(
+            args.provider, args.model, prompt, schema, data, media, additional_images=images,
+            record_receipt=receipt, **call_options,
+        ))
+        write_json(directory / "proposal.json", proposed)
+        return proposed
+
+    identity = {"version": 2, "id": args.id, "class": args.hero_class}
+    outcome = {"revision": "not_requested", "provider_calls": 1}
+    try:
+        prompt = (GEOMETRY_GUIDE + "\nArt brief (JSON string): " + json.dumps(args.brief, ensure_ascii=False)
+                  + "\nReturn one complete geometry draft. Give priority to the silhouette and distinctive details.")
+        raw_draft = None
+        try:
+            raw_draft = propose_pass(stage, prompt, DRAFT_SCHEMA)
+            raw_draft = validate_draft(raw_draft)
+        except ValueError as error:
+            if args.recipe_only or args.draft_only:
+                raise
+            stage = output / "revision"
+            stage.mkdir(mode=0o700)
+            outcome["provider_calls"] += 1
+            repair = (prompt + "\nThe initial draft failed validation. Return the entire corrected draft. "
+                      + "Validation error: " + str(error) + "\nDraft: "
+                      + json.dumps(raw_draft, ensure_ascii=False, separators=(",", ":")))
+            raw_draft = validate_draft(propose_pass(stage, repair, DRAFT_SCHEMA))
+            outcome["revision"] = "draft_repaired"
+        spec = validate_recipe({**identity, **raw_draft})
+        write_json(stage / "spec.json", spec)
+        if args.recipe_only:
+            return spec, {"geometry": outcome}
+        provenance = build(args, spec, stage)
+        selected = stage
+        if not args.draft_only and outcome["revision"] != "draft_repaired":
+            candidate = output / "revision"
+            candidate.mkdir(mode=0o700)
+            preview = stage / args.id / f"{args.id}-turnaround.png"
+            review_prompt = (
+                GEOMETRY_GUIDE + "\nImage 1 is the reference. Image 2 is your rendered draft in the same "
+                "order of views: front, profile, back, three-quarter. Compare their silhouettes, colors "
+                "and accessories. Return only parts to add or replace, obsolete IDs in remove, and a brief "
+                "visual review. Keep the original ID to replace a part. Both arrays may be empty.\n"
+                "Current draft: " + json.dumps(raw_draft, ensure_ascii=False, separators=(",", ":"))
+            )
+            outcome["provider_calls"] += 1
+            try:
+                edited, review = apply_revision(raw_draft, propose_pass(
+                    candidate, review_prompt, REVISION_SCHEMA, ((read_limited(preview, MAX_IMAGE_BYTES), "image/png"),),
+                ))
+                outcome["review"] = review
+                if edited != raw_draft:
+                    revised = validate_recipe({**identity, **edited})
+                    write_json(candidate / "spec.json", revised)
+                    revised_provenance = build(args, revised, candidate)
+                    spec, provenance, selected = revised, revised_provenance, candidate
+                    outcome["revision"] = "applied"
+                else:
+                    outcome["revision"] = "no_changes"
+            except (OSError, ValueError, RuntimeError) as error:
+                outcome["revision"] = "draft_retained"
+                print(f"Geometry revision could not be used: {error}", file=sys.stderr)
+        # Keep both proposal directories for audit. Publish only the validated build.
+        shutil.copytree(selected / args.id, output / args.id)
+        shutil.copyfile(selected / "verification.json", output / "verification.json")
+        return spec, {**provenance, "geometry": outcome}
+    finally:
+        if args.record_provider_usage:
+            metered = [row["usage"] for row in receipts if row["usage"] is not None]
+            write_json(output / "inference-usage.json", {
+                "provider_calls": outcome["provider_calls"], "metered_calls": len(metered),
+                "complete": len(metered) == outcome["provider_calls"],
+                **{key: sum(usage[key] for usage in metered) for key in ("input_tokens", "output_tokens")},
+            })
+
+
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--spec", type=Path, help="Replay a saved version-1 JSON recipe without an API call")
+    source.add_argument("--spec", type=Path, help="Replay a saved version 1 or 2 JSON recipe without an API call")
     source.add_argument("--sketch", type=Path, help="Send a PNG/JPEG/WebP sketch to the selected API")
     parser.add_argument("--provider", choices=("openai", "anthropic", "compatible"))
     parser.add_argument("--model", help="Vision model ID supported by the selected API")
     parser.add_argument("--base-url", help="API base URL for --provider compatible only")
     parser.add_argument("--compatible-structured-output", action="store_true",
                         help="Require JSON Schema output from a compatible endpoint that supports it")
+    parser.add_argument("--compatible-no-thinking", action="store_true",
+                        help="Request a direct response from compatible providers that support it")
+    parser.add_argument("--geometry", action="store_true", help="Generate coordinate-based parts and review a render")
+    parser.add_argument("--draft-only", action="store_true", help="Skip the visual review in geometry mode")
     parser.add_argument("--max-output-tokens", type=int, help="Recipe provider's response token limit")
     parser.add_argument("--record-provider-usage", action="store_true", help="Write a private provider usage receipt")
     parser.add_argument("--id", help="Output ID, set by the caller rather than the model")
@@ -332,12 +449,19 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     if args.sketch and not all((args.provider, args.model, args.id, args.hero_class)):
         parser.error("--sketch needs --provider, --model, --id and --hero-class")
     if args.spec and any((args.provider, args.model, args.id, args.hero_class, args.brief, args.outfit,
-                          args.base_url, args.max_output_tokens is not None, args.record_provider_usage)):
+                          args.base_url, args.max_output_tokens is not None, args.record_provider_usage,
+                          args.geometry)):
         parser.error("API and design flags require --sketch")
+    if args.geometry and args.outfit:
+        parser.error("--outfit selects a preset and cannot be used with --geometry")
+    if args.draft_only and not args.geometry:
+        parser.error("--draft-only requires --geometry")
     if args.id and (len(args.id) > 48 or not SLUG.fullmatch(args.id)):
         parser.error("--id must be a lowercase slug of at most 48 characters")
-    if (args.base_url or args.compatible_structured_output) and args.provider != "compatible":
-        parser.error("--base-url and --compatible-structured-output require --provider compatible")
+    if (args.base_url or args.compatible_structured_output or args.compatible_no_thinking) and args.provider != "compatible":
+        parser.error("Compatible endpoint options require --provider compatible")
+    if args.compatible_no_thinking and not args.geometry:
+        parser.error("--compatible-no-thinking currently requires --geometry")
     if args.max_output_tokens is not None and not 16 <= args.max_output_tokens <= 4096:
         parser.error("--max-output-tokens must be between 16 and 4096")
     if args.provider == "compatible" and not args.base_url:
@@ -366,11 +490,15 @@ def main() -> int:
         output.mkdir(parents=True, exist_ok=False)
         provenance = {"version": 1, "source": "recipe"}
         if args.spec:
-            spec = validate_recipe(decode_recipe(read_limited(args.spec, MAX_RECIPE_BYTES).decode("utf-8")))
+            spec = validate_recipe(decode_recipe(read_limited(args.spec, MAX_RECIPE_FILE_BYTES).decode("utf-8")))
         else:
             data = read_limited(args.sketch, MAX_IMAGE_BYTES)
             record_receipt = partial(write_provider_receipt, output) if args.record_provider_usage else None
-            spec = recipe_from_sketch(args, data, record_receipt=record_receipt)
+            if args.geometry:
+                spec, result = geometry_from_sketch(args, data, output)
+                provenance.update(result)
+            else:
+                spec = recipe_from_sketch(args, data, record_receipt=record_receipt)
             provenance.update(source="sketch", provider=args.provider, model=args.model,
                               sketch_sha256=hashlib.sha256(data).hexdigest())
             if args.outfit:
@@ -378,7 +506,8 @@ def main() -> int:
         write_json(output / "spec.json", spec)
         provenance.update(id=spec["id"], spec_sha256=sha256(output / "spec.json"))
         if not args.recipe_only:
-            provenance.update(build(args, spec, output))
+            if not args.geometry:
+                provenance.update(build(args, spec, output))
             integration = omoba_import(spec)
             write_json(output / "omoba-import.json", integration)
             if args.omoba_assets:

@@ -446,6 +446,28 @@ def verify_entry(pack, entry, validator):
         "blend_bytes": blend.stat().st_size,
         "vrm": source[-1], "game_glb": runtime[-1],
     }
+    if entry.get("recipe_version") == 2 and any(
+        part["attachment"] == "right_hand" for part in entry["parts"]
+    ):
+        prop = directory / f"{slug}-handheld.glb"
+        doc, binary, digest = glb(prop)
+        grip = doc["asset"].get("extras", {}).get("ekza_handheld_v1")
+        require(isinstance(grip, dict) and grip.get("bone") == "rightHand"
+                and set(grip) == {"bone", "offset", "rotation_degrees", "scale"}
+                and not doc.get("skins") and bool(doc.get("meshes")), "invalid standalone handheld prop")
+        check_materials(doc, binary)
+        triangles = 0
+        for model in doc["meshes"]:
+            for primitive in model["primitives"]:
+                count, positions = accessor(doc, binary, primitive["attributes"]["POSITION"], "VEC3", {5126}, False)
+                require(all(math.isfinite(coord) for position in positions for coord in position),
+                        "handheld prop has nonfinite positions")
+                size, indices = accessor(doc, binary, primitive["indices"], "SCALAR", {5121, 5123, 5125}, False)
+                require(primitive.get("mode", 4) == 4 and size % 3 == 0
+                        and all(item[0] < count for item in indices), "handheld prop has invalid triangles")
+                triangles += size // 3
+        require(0 < triangles <= 25_000, "handheld prop exceeds the triangle budget")
+        result["handheld"] = {"path": prop.name, "sha256": digest, "triangles": triangles}
     if validator:
         result["runtime_validator"] = []
         for path in (source_path, runtime_path):

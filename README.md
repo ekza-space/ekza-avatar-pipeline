@@ -38,6 +38,24 @@ Choose `--outfit plate` for rigid armor or `--outfit cape` for a cloak. This cho
 
 Add `--record-provider-usage` to save a private token receipt. The [inference cost report](docs/local-paid-pilot.md#estimate-inference-spend-in-usd) estimates USD for a standalone build or paid order using observed token counts and an operator rate card.
 
+## Generate geometry and review a render
+
+Use `--geometry` to create version 2 recipes. The model authors polygon outlines and loft cross-sections in meters. The Blender worker builds them on the common humanoid rig, renders four views, and sends that preview alongside the original sketch for one revision. A failed revision leaves the validated draft available. If the initial recipe is invalid, the second call is used to repair it instead of reviewing a render. Use `--draft-only` for one model request or `--geometry --recipe-only` to get the initial geometry data without running Blender.
+
+```sh
+python3 avatar_harness.py \
+  --sketch /path/to/turnaround.png --geometry \
+  --provider openai --model "$AVATAR_MODEL" \
+  --id new-mage --hero-class mage --author "Your name" \
+  --record-provider-usage --output runs/new-mage
+```
+
+For an Ollama model that supports vision and structured outputs, use `--provider compatible --base-url http://127.0.0.1:11434/v1 --compatible-structured-output`. Add `--compatible-no-thinking` if your compatible endpoint supports `reasoning_effort: none`. Draft and revision recipes, validation logs and requested receipts are retained in their pass directories. Rebuild the final `spec.json` through `--spec` without any inference calls.
+
+Geometry parts use simple closed panel outlines or horizontal lofts. Attachment controls whether a part follows the head, blends over the torso, or belongs to an independent right-hand prop. Handheld parts export as `<id>-handheld.glb` with a grip hint. The game must select and bind the prop. A single reference can still leave depth or occluded geometry ambiguous, and exact cloth reconstruction and animation quality need visual review.
+
+With `--record-provider-usage`, `inference-usage.json` totals reported tokens across the draft and revision. The paid sketch queue continues to use its single-request workflow.
+
 ## Game integration
 
 - **VRM 1.0 games.** Import `<id>.vrm` and retarget the rig to the game's animation library. An engine may also specify its own material profile, size limits, or required blend shapes.

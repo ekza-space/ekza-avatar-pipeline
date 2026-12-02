@@ -10,7 +10,7 @@ import shutil
 def omoba_import(spec: dict) -> dict:
     slug = "avatar-" + spec["id"]
     folder = spec["id"]
-    return {
+    result = {
         "version": 1,
         "slug": slug,
         "class": spec["class"],
@@ -19,6 +19,9 @@ def omoba_import(spec: dict) -> dict:
         "preview": f"{folder}/{folder}-turnaround.png",
         "client_args": ["--combat-test", "--hero", spec["class"], "--avatar", slug],
     }
+    if spec.get("version") == 2 and any(part["attachment"] == "right_hand" for part in spec["parts"]):
+        result["handheld"] = f"{folder}/{folder}-handheld.glb"
+    return result
 
 
 def stage_omoba(base: Path, job: Path, asset: dict, author: str) -> None:
