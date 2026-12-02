@@ -80,6 +80,16 @@ class RecipeTests(unittest.TestCase):
                 self.assertIn(face, harness.MODEL_SCHEMA["properties"]["face"]["enum"])
                 self.assertIn(detail, harness.MODEL_SCHEMA["properties"]["detail"]["enum"])
 
+    def test_distinct_head_and_cloak_profiles_are_available_to_vision_providers(self):
+        example = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        properties = harness.MODEL_SCHEMA["properties"]
+        for head, detail in (("wide_brim_hat", "edged_cape"), ("pointed_cowl", "contrast_mantle")):
+            with self.subTest(head=head, detail=detail):
+                self.assertIn(head, properties["head"]["enum"])
+                self.assertIn(detail, properties["detail"]["enum"])
+                candidate = {**example, "head": head, "detail": detail, "face": "hood"}
+                self.assertEqual(harness.validate_recipe(candidate), candidate)
+
     def test_generated_head_must_include_depth_and_respect_the_builder_limits(self):
         recipe = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         reply = {key: recipe[key] for key in harness.MODEL_FIELDS}
